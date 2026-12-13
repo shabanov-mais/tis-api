@@ -37,8 +37,6 @@ artifacts/
 .vscode/
 
 ## Environment / secrets
-appsettings.json
-appsettings.Development.json
 *.pfx
 *.p12
 
