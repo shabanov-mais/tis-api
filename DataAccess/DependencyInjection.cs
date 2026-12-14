@@ -45,6 +45,7 @@ public static class DependencyInjection
         services.AddScoped<IChatRepository, ChatRepository>();
         services.AddScoped<IActivityLogRepository, ActivityLogRepository>();
         services.AddScoped<INoteRepository, NoteRepository>();
+        services.AddScoped<IUserFavoriteRepository, UserFavoriteRepository>();
 
         return services;
     }

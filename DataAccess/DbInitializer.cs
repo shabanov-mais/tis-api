@@ -97,6 +97,18 @@ public static class DbInitializer
         await db.Database.ExecuteSqlRawAsync(
             "CREATE INDEX IF NOT EXISTS IX_UserNotifications_UserId_IsRead_CreatedAt ON UserNotifications (UserId, IsRead, CreatedAt);");
 
+        // SQLite üçün UserFavorites cədvəli (mövcud DB-lərdə EnsureCreated yeni cədvəl yaratmır)
+        await db.Database.ExecuteSqlRawAsync(@"
+            CREATE TABLE IF NOT EXISTS UserFavorites (
+                Id TEXT NOT NULL PRIMARY KEY,
+                OwnerUserId TEXT NOT NULL,
+                FavoriteUserId TEXT NOT NULL,
+                CreatedAt TEXT NOT NULL DEFAULT (datetime('now')),
+                FOREIGN KEY (OwnerUserId) REFERENCES AspNetUsers (Id) ON DELETE CASCADE,
+                FOREIGN KEY (FavoriteUserId) REFERENCES AspNetUsers (Id) ON DELETE CASCADE,
+                UNIQUE (OwnerUserId, FavoriteUserId)
+            );");
+
         // SQLite üçün IsObserver sütunu
         try
         {

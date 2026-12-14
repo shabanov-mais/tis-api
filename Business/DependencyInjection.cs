@@ -19,6 +19,7 @@ public static class DependencyInjection
         services.AddScoped<IChatService, ChatService>();
         services.AddScoped<IActivityLogService, ActivityLogService>();
         services.AddScoped<INoteService, NoteService>();
+        services.AddScoped<IUserFavoriteService, UserFavoriteService>();
 
         return services;
     }

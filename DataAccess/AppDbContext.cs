@@ -24,6 +24,7 @@ namespace TaskApi.DataAccess
         public DbSet<SubTaskAssignment> SubTaskAssignments => Set<SubTaskAssignment>();
         public DbSet<UserNotification> UserNotifications => Set<UserNotification>();
         public DbSet<UserRank> UserRanks => Set<UserRank>();
+        public DbSet<UserFavorite> UserFavorites => Set<UserFavorite>();
 
         protected override void OnModelCreating(ModelBuilder builder)
         {
@@ -32,6 +33,25 @@ namespace TaskApi.DataAccess
             builder.Entity<UserRank>()
                 .HasIndex(r => r.Name)
                 .IsUnique();
+
+            builder.Entity<UserFavorite>()
+                .ToTable("UserFavorites");
+
+            builder.Entity<UserFavorite>()
+                .HasIndex(f => new { f.OwnerUserId, f.FavoriteUserId })
+                .IsUnique();
+
+            builder.Entity<UserFavorite>()
+                .HasOne(f => f.OwnerUser)
+                .WithMany()
+                .HasForeignKey(f => f.OwnerUserId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            builder.Entity<UserFavorite>()
+                .HasOne(f => f.FavoriteUser)
+                .WithMany()
+                .HasForeignKey(f => f.FavoriteUserId)
+                .OnDelete(DeleteBehavior.Cascade);
 
             // NoAction: Institution silinəndə AppUser.InstitutionId-ni silməzdən əvvəl
             // kodda null etmək lazımdır (MSSQL çoxlu cascade yoluna icazə vermir)
