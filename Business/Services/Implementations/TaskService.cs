@@ -138,6 +138,11 @@ public class TaskService : ITaskService
         if (!isCreator && !isObserver)
             throw new UnauthorizedAccessException("Yalnız yaradıcı və ya nəzarətçi redaktə edə bilər.");
 
+        // Qeydi yalnız tapşırığın yaradıcısı redaktə edə bilər;
+        // digər istifadəçilər (nəzarətçi və icraçılar daxil) yalnız görə bilər.
+        if (!isCreator && !string.Equals(dto.Note ?? string.Empty, task.Note ?? string.Empty, StringComparison.Ordinal))
+            throw new UnauthorizedAccessException("Qeydi yalnız tapşırığın yaradıcısı redaktə edə bilər.");
+
         TaskMapper.ApplyUpdate(task, dto);
 
         var existingAssignments = await _taskRepository.GetAssignmentsByTaskIdAsync(taskId);
