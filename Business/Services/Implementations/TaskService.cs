@@ -250,6 +250,27 @@ public class TaskService : ITaskService
         _taskRepository.AddAssignments(newAssigneeIds.Select(id =>
             TaskMapper.ToTaskAssignment(id, requesterId, assignedAt, taskId)));
 
+        var recipients = await _userRepository.GetByIdsAsync(newAssigneeIds);
+        var recipientNames = newAssigneeIds
+            .Where(recipients.ContainsKey)
+            .Select(id => ToDative(recipients[id].FullName))
+            .ToList();
+        var forwardedTo = recipientNames.Count > 0
+            ? string.Join(", ", recipientNames)
+            : "yeni icraçılara";
+        _taskRepository.AddComment(new TaskComment
+        {
+            TaskId = taskId,
+            AuthorId = requesterId,
+            Text = $"🔁 Tapşırıq {forwardedTo} yönləndirildi"
+        });
+
+        foreach (var a in task.Assignments.Where(a => a.AssigneeId != requesterId))
+            a.IsSeen = false;
+
+        if (task.CreatorId != requesterId)
+            task.CreatorHasNewMessage = true;
+
         await _taskRepository.SaveChangesAsync();
         await _notificationService.AddAsync(
             newAssigneeIds,
@@ -315,6 +336,18 @@ public class TaskService : ITaskService
         // Ordinary employees cannot reassign tasks based only on rank.
         // Delegation authority belongs to institution/department administrators.
         return false;
+    }
+
+    private static string ToDative(string fullName)
+    {
+        var name = fullName.Trim();
+        if (name.Length == 0)
+            return name;
+
+        const string vowels = "aeəıioöuüAEƏIİOÖUÜ";
+        var lastVowel = name.LastOrDefault(c => vowels.Contains(c));
+        var suffix = "aıouAIOU".Contains(lastVowel) ? "a" : "ə";
+        return vowels.Contains(name[^1]) ? $"{name}y{suffix}" : $"{name}{suffix}";
     }
 
     private static int? MilitaryRankOrder(
