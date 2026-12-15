@@ -25,6 +25,7 @@ namespace TaskApi.DataAccess
         public DbSet<UserNotification> UserNotifications => Set<UserNotification>();
         public DbSet<UserRank> UserRanks => Set<UserRank>();
         public DbSet<UserFavorite> UserFavorites => Set<UserFavorite>();
+        public DbSet<UserTaskFavorite> UserTaskFavorites => Set<UserTaskFavorite>();
 
         protected override void OnModelCreating(ModelBuilder builder)
         {
@@ -51,6 +52,25 @@ namespace TaskApi.DataAccess
                 .HasOne(f => f.FavoriteUser)
                 .WithMany()
                 .HasForeignKey(f => f.FavoriteUserId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            builder.Entity<UserTaskFavorite>()
+                .ToTable("UserTaskFavorites");
+
+            builder.Entity<UserTaskFavorite>()
+                .HasIndex(f => new { f.OwnerUserId, f.TaskId })
+                .IsUnique();
+
+            builder.Entity<UserTaskFavorite>()
+                .HasOne(f => f.OwnerUser)
+                .WithMany()
+                .HasForeignKey(f => f.OwnerUserId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            builder.Entity<UserTaskFavorite>()
+                .HasOne(f => f.Task)
+                .WithMany()
+                .HasForeignKey(f => f.TaskId)
                 .OnDelete(DeleteBehavior.Cascade);
 
             // NoAction: Institution silinəndə AppUser.InstitutionId-ni silməzdən əvvəl

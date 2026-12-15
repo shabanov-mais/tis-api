@@ -46,6 +46,7 @@ public static class DependencyInjection
         services.AddScoped<IActivityLogRepository, ActivityLogRepository>();
         services.AddScoped<INoteRepository, NoteRepository>();
         services.AddScoped<IUserFavoriteRepository, UserFavoriteRepository>();
+        services.AddScoped<IUserTaskFavoriteRepository, UserTaskFavoriteRepository>();
 
         return services;
     }

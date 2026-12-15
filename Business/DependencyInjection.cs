@@ -20,6 +20,7 @@ public static class DependencyInjection
         services.AddScoped<IActivityLogService, ActivityLogService>();
         services.AddScoped<INoteService, NoteService>();
         services.AddScoped<IUserFavoriteService, UserFavoriteService>();
+        services.AddScoped<IUserTaskFavoriteService, UserTaskFavoriteService>();
 
         return services;
     }

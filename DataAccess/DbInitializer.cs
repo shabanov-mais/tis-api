@@ -109,6 +109,18 @@ public static class DbInitializer
                 UNIQUE (OwnerUserId, FavoriteUserId)
             );");
 
+        // SQLite üçün UserTaskFavorites cədvəli (mövcud DB-lərdə EnsureCreated yeni cədvəl yaratmır)
+        await db.Database.ExecuteSqlRawAsync(@"
+            CREATE TABLE IF NOT EXISTS UserTaskFavorites (
+                Id TEXT NOT NULL PRIMARY KEY,
+                OwnerUserId TEXT NOT NULL,
+                TaskId TEXT NOT NULL,
+                CreatedAt TEXT NOT NULL DEFAULT (datetime('now')),
+                FOREIGN KEY (OwnerUserId) REFERENCES AspNetUsers (Id) ON DELETE CASCADE,
+                FOREIGN KEY (TaskId) REFERENCES Tasks (Id) ON DELETE CASCADE,
+                UNIQUE (OwnerUserId, TaskId)
+            );");
+
         // SQLite üçün IsObserver sütunu
         try
         {
