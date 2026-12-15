@@ -382,6 +382,19 @@ public class TaskService : ITaskService
             assignment.StatusChangedAt = DateTime.UtcNow;
             notifyTask = await _taskRepository.GetByIdAsync(taskId)
                 ?? throw new KeyNotFoundException("Tapşırıq tapılmadı.");
+
+            if (status == TaskItemStatus.Completed && assignment.Status == TaskItemStatus.Pending)
+                throw new InvalidOperationException("Tapşırığı yalnız icraya götürdükdən sonra tamamlaya bilərsiniz.");
+
+            if (status == TaskItemStatus.Pending &&
+                (notifyTask.CompletionApprovalStatus == TaskCompletionApprovalStatus.AwaitingApproval ||
+                 (notifyTask.CompletionApprovalStatus == TaskCompletionApprovalStatus.Approved && notifyTask.IsCompleted)))
+                throw new InvalidOperationException("Təsdiq gözləyən və ya təsdiqlənmiş tapşırığın statusu geri götürülə bilməz; əvvəlcə tamamlanmanı geri götürün.");
+
+            if (status == TaskItemStatus.InProgress &&
+                assignment.Status == TaskItemStatus.Completed &&
+                notifyTask.CompletionApprovalStatus == TaskCompletionApprovalStatus.AwaitingApproval)
+                throw new InvalidOperationException("Əvvəlcə tamamlanma təsdiqini geri götürün.");
         }
 
         assignment.Status = status;
@@ -465,9 +478,19 @@ public class TaskService : ITaskService
             ?? throw new KeyNotFoundException("Tapşırıq tapılmadı.");
         if (!task.Assignments.Any(a => a.AssigneeId == requesterId && !a.IsInformational))
             throw new UnauthorizedAccessException("Tapşırığı yalnız təyin olunmuş icraçı təsdiqə göndərə bilər.");
-        if (task.CompletionApprovalStatus == TaskCompletionApprovalStatus.AwaitingApproval ||
-            (task.CompletionApprovalStatus == TaskCompletionApprovalStatus.Approved && task.IsCompleted))
-            throw new InvalidOperationException("Tapşırıq artıq təsdiq gözləyir və ya təsdiqlənib.");
+        if (task.CompletionApprovalStatus == TaskCompletionApprovalStatus.Approved && task.IsCompleted)
+            throw new InvalidOperationException("Tapşırıq artıq təsdiqlənib və tamamlanıb.");
+
+        // Artıq təsdiq gözləyirsə, başqa icraçı (məs. yönləndirən) tamamlamanı
+        // göndərəndə göndəriş ona ötürülür (aşağıda SubmittedBy yenilənir).
+
+        var requesterAssignment = task.Assignments.First(a => a.AssigneeId == requesterId && !a.IsInformational);
+        // Qeyd: frontend tamamlamada əvvəlcə statusu Completed edir, sonra
+        // submit-completion çağırır — ona görə Completed burada artıq icraya
+        // götürülmüş sayılır. Pending/Rejected hələ icraya götürmədiyini bildirir.
+        if (requesterAssignment.Status == TaskItemStatus.Pending ||
+            requesterAssignment.Status == TaskItemStatus.Rejected)
+            throw new InvalidOperationException("Tapşırığı yalnız icraya götürdükdən sonra tamamlaya bilərsiniz.");
 
         if (task.CompletionApprovalStatus == TaskCompletionApprovalStatus.Approved)
             ResetTaskCompletionApproval(task);
@@ -485,6 +508,36 @@ public class TaskService : ITaskService
             NotificationType.TaskCompletionApprovalRequested,
             "Tapşırıq təsdiq gözləyir",
             $"İcraçı tapşırığın tamamlanmasını təsdiqə göndərdi: {task.Title}",
+            "task",
+            taskId);
+
+        return await LoadTaskResponseDtoAsync(taskId);
+    }
+
+    public async Task<TaskResponseDto> WithdrawTaskCompletionAsync(Guid taskId, Guid requesterId)
+    {
+        var task = await _taskRepository.GetByIdWithAssignmentsAsync(taskId)
+            ?? throw new KeyNotFoundException("Tapşırıq tapılmadı.");
+
+        var assignment = task.Assignments.FirstOrDefault(a => a.AssigneeId == requesterId && !a.IsInformational);
+        if (assignment is null)
+            throw new UnauthorizedAccessException("Tapşırığı yalnız təyin olunmuş icraçı geri götürə bilər.");
+        if (task.CompletionSubmittedById != requesterId)
+            throw new UnauthorizedAccessException("Tamamlamanı yalnız onu göndərmiş icraçı geri götürə bilər.");
+        if (task.CompletionApprovalStatus != TaskCompletionApprovalStatus.AwaitingApproval)
+            throw new InvalidOperationException("Yalnız rəhbər tərəfindən baxılmamış tamamlanma geri götürülə bilər.");
+
+        ResetTaskCompletionApproval(task);
+        assignment.Status = TaskItemStatus.InProgress;
+        assignment.StatusChangedAt = DateTime.UtcNow;
+        await _taskRepository.SaveChangesAsync();
+
+        await _notificationService.AddAsync(
+            [task.CreatorId],
+            requesterId,
+            NotificationType.TaskCompletionWithdrawn,
+            "Tamamlanma geri götürüldü",
+            $"İcraçı tapşırığın tamamlanmasını geri götürdü: {task.Title}",
             "task",
             taskId);
 

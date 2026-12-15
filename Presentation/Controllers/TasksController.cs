@@ -87,6 +87,10 @@ public class TasksController : ControllerBase
     public async Task<IActionResult> SubmitCompletion(Guid id)
         => Ok(await _taskService.SubmitTaskCompletionAsync(id, CurrentUserId));
 
+    [HttpPost("{id}/withdraw-completion")]
+    public async Task<IActionResult> WithdrawCompletion(Guid id)
+        => Ok(await _taskService.WithdrawTaskCompletionAsync(id, CurrentUserId));
+
     [HttpPatch("{id}/completion-review")]
     public async Task<IActionResult> ReviewCompletion(Guid id, [FromBody] ReviewSubTaskDto dto)
         => Ok(await _taskService.ReviewTaskCompletionAsync(id, CurrentUserId, dto.Approve));

@@ -15,6 +15,7 @@ public interface ITaskService
     Task AcknowledgeInfoAsync(Guid taskId, Guid userId);
     Task CompleteTaskAsync(Guid taskId, Guid requesterId, bool value = true);
     Task<TaskResponseDto> SubmitTaskCompletionAsync(Guid taskId, Guid requesterId);
+    Task<TaskResponseDto> WithdrawTaskCompletionAsync(Guid taskId, Guid requesterId);
     Task<TaskResponseDto> ReviewTaskCompletionAsync(Guid taskId, Guid requesterId, bool approve);
     Task<CommentDto> AddCommentAsync(Guid taskId, Guid authorId, AddCommentDto dto);
     Task DeleteCommentAsync(Guid taskId, Guid commentId, Guid requesterId);

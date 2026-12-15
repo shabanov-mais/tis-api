@@ -14,7 +14,8 @@ public enum NotificationType
     ChatMessage,
     TaskCompletionApprovalRequested,
     TaskCompletionApproved,
-    TaskCompletionReturned
+    TaskCompletionReturned,
+    TaskCompletionWithdrawn
 }
 
 public static class NotificationTypeValues
@@ -34,6 +35,7 @@ public static class NotificationTypeValues
         NotificationType.TaskCompletionApprovalRequested => "task_completion_approval_requested",
         NotificationType.TaskCompletionApproved => "task_completion_approved",
         NotificationType.TaskCompletionReturned => "task_completion_returned",
+        NotificationType.TaskCompletionWithdrawn => "task_completion_withdrawn",
         _ => throw new ArgumentOutOfRangeException(nameof(type), type, null)
     };
 }
