@@ -10,6 +10,7 @@ public static class DependencyInjection
     {
         services.AddScoped<ITaskService, TaskService>();
         services.AddScoped<INotificationService, NotificationService>();
+        services.AddSingleton<IPresenceService, PresenceService>();
         services.AddScoped<IAuthService, AuthService>();
         services.AddScoped<IUserService, UserService>();
         services.AddScoped<IRankService, RankService>();

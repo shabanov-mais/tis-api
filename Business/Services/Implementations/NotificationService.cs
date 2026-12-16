@@ -7,9 +7,15 @@ namespace TaskApi.Business.Services.Implementations;
 public class NotificationService : INotificationService
 {
     private readonly INotificationRepository _notificationRepository;
+    private readonly IRealtimeNotifier _realtimeNotifier;
 
-    public NotificationService(INotificationRepository notificationRepository) =>
+    public NotificationService(
+        INotificationRepository notificationRepository,
+        IRealtimeNotifier realtimeNotifier)
+    {
         _notificationRepository = notificationRepository;
+        _realtimeNotifier = realtimeNotifier;
+    }
 
     public async Task<List<UserNotificationDto>> GetMineAsync(Guid userId, bool unreadOnly)
     {
@@ -33,11 +39,15 @@ public class NotificationService : INotificationService
             return false;
 
         await _notificationRepository.DeleteAsync(notification);
+        await _realtimeNotifier.NotifyNotificationDeletedAsync(userId, id);
         return true;
     }
 
-    public Task ClearAllAsync(Guid userId) =>
-        _notificationRepository.DeleteAllByUserIdAsync(userId);
+    public async Task ClearAllAsync(Guid userId)
+    {
+        await _notificationRepository.DeleteAllByUserIdAsync(userId);
+        await _realtimeNotifier.NotifyNotificationsClearedAsync(userId);
+    }
 
     public async Task AddAsync(
         IEnumerable<Guid> userIds,
@@ -63,7 +73,14 @@ public class NotificationService : INotificationService
             .ToList();
 
         if (notifications.Count > 0)
+        {
             await _notificationRepository.AddRangeAsync(notifications);
+            // Push yalnız DB-yə yazıldıqdan sonra göndərilir.
+            foreach (var notification in notifications)
+                await _realtimeNotifier.NotifyNotificationCreatedAsync(
+                    notification.UserId,
+                    NotificationMapper.ToDto(notification));
+        }
     }
 
     private async Task<UserNotificationDto?> UpdateReadStateAsync(Guid id, Guid userId, bool isRead)
@@ -75,6 +92,8 @@ public class NotificationService : INotificationService
         notification.IsRead = isRead;
         notification.ReadAt = isRead ? DateTime.UtcNow : null;
         await _notificationRepository.SaveChangesAsync();
-        return NotificationMapper.ToDto(notification);
+        var dto = NotificationMapper.ToDto(notification);
+        await _realtimeNotifier.NotifyNotificationUpdatedAsync(userId, dto);
+        return dto;
     }
 }

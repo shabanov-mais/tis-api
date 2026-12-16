@@ -3,7 +3,10 @@ using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.IdentityModel.Tokens;
 using System.Text;
 using System.Threading.RateLimiting;
+using TaskApi.Business.Services.Interfaces;
+using TaskApi.Presentation.Hubs;
 using TaskApi.Presentation.Middleware;
+using TaskApi.Presentation.Services;
 
 namespace TaskApi.Presentation;
 
@@ -62,6 +65,21 @@ public static class DependencyInjection
                 IssuerSigningKey = new SymmetricSecurityKey(
                     Encoding.UTF8.GetBytes(jwtKey))
             };
+            opt.Events = new JwtBearerEvents
+            {
+                // Brauzer WebSocket-i üçün Authorization header-i göndərmək
+                // mümkün deyil; SignalR client tokeni query string-də ötürür.
+                // Buna yalnız hub yolu üçün icazə verilir, adi REST endpoint-ləri
+                // üçün deyil.
+                OnMessageReceived = context =>
+                {
+                    var path = context.HttpContext.Request.Path;
+                    var accessToken = context.Request.Query["access_token"];
+                    if (!string.IsNullOrEmpty(accessToken) && path.StartsWithSegments("/hubs"))
+                        context.Token = accessToken;
+                    return Task.CompletedTask;
+                }
+            };
         });
 
         services.AddAuthorization();
@@ -83,6 +101,8 @@ public static class DependencyInjection
         });
 
         services.AddControllers();
+        services.AddSignalR();
+        services.AddScoped<IRealtimeNotifier, RealtimeNotifier>();
 
         var allowedOrigins = environment.IsDevelopment()
             ? new[] { "http://localhost:5173", "http://127.0.0.1:5173" }
@@ -99,7 +119,8 @@ public static class DependencyInjection
             {
                 policy.WithOrigins(allowedOrigins)
                       .AllowAnyMethod()
-                      .AllowAnyHeader();
+                      .AllowAnyHeader()
+                      .AllowCredentials();
             });
         });
 
@@ -132,6 +153,7 @@ public static class DependencyInjection
         app.UseAuditLogging();
 
         app.MapControllers();
+        app.MapHub<RealtimeHub>("/hubs/realtime");
 
         return app;
     }

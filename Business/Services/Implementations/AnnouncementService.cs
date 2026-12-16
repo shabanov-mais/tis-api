@@ -10,15 +10,18 @@ public class AnnouncementService : IAnnouncementService
     private readonly IAnnouncementRepository _announcementRepository;
     private readonly IUserRepository _userRepository;
     private readonly INotificationService _notificationService;
+    private readonly IRealtimeNotifier _realtimeNotifier;
 
     public AnnouncementService(
         IAnnouncementRepository announcementRepository,
         IUserRepository userRepository,
-        INotificationService notificationService)
+        INotificationService notificationService,
+        IRealtimeNotifier realtimeNotifier)
     {
         _announcementRepository = announcementRepository;
         _userRepository = userRepository;
         _notificationService = notificationService;
+        _realtimeNotifier = realtimeNotifier;
     }
 
     public async Task<List<AnnouncementDto>> GetMineAsync(
@@ -97,6 +100,12 @@ public class AnnouncementService : IAnnouncementService
             announcement.Text,
             "announcement",
             announcement.Id);
+        await _realtimeNotifier.NotifyAnnouncementChangedAsync(recipientIds, new AnnouncementChangedEventDto
+        {
+            Action = "created",
+            AnnouncementId = announcement.Id,
+            Announcement = AnnouncementMapper.ToDto(announcement)
+        });
 
         return AnnouncementMapper.ToDto(announcement);
     }
@@ -114,6 +123,20 @@ public class AnnouncementService : IAnnouncementService
                 AnnouncementId = id,
                 UserLogin = userLogin
             });
+
+            // Oxuma vəziyyətini digər cihazlarda da sinxronlaşdırmaq üçün
+            var users = await _userRepository.GetAllAsync();
+            var reader = users.FirstOrDefault(u =>
+                string.Equals(u.UserName, userLogin, StringComparison.OrdinalIgnoreCase));
+            if (reader is not null)
+            {
+                await _realtimeNotifier.NotifyAnnouncementChangedAsync([reader.Id], new AnnouncementChangedEventDto
+                {
+                    Action = "read",
+                    AnnouncementId = id,
+                    Announcement = AnnouncementMapper.ToDto(announcement)
+                });
+            }
         }
     }
 
@@ -134,6 +157,16 @@ public class AnnouncementService : IAnnouncementService
             announcement.Creator?.InstitutionId != current.InstitutionId)
             throw new ServiceException(ServiceErrorKind.Forbidden);
 
+        // Silinmədən əvvəl recipient-ləri tuturuq ki, sonra onlara xəbər verək
+        var recipientIds = announcement.IsForAll
+            ? await _userRepository.GetIdsByInstitutionAsync(announcement.Creator?.InstitutionId)
+            : await _userRepository.GetIdsByLoginsAsync(announcement.Recipients);
+
         await _announcementRepository.DeleteAsync(announcement);
+        await _realtimeNotifier.NotifyAnnouncementChangedAsync(recipientIds, new AnnouncementChangedEventDto
+        {
+            Action = "deleted",
+            AnnouncementId = id
+        });
     }
 }

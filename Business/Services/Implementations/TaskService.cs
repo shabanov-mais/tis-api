@@ -11,17 +11,51 @@ public class TaskService : ITaskService
     private readonly IUserRepository _userRepository;
     private readonly IUserRankRepository _userRankRepository;
     private readonly INotificationService _notificationService;
+    private readonly IRealtimeNotifier _realtimeNotifier;
 
     public TaskService(
         ITaskRepository taskRepository,
         IUserRepository userRepository,
         IUserRankRepository userRankRepository,
-        INotificationService notificationService)
+        INotificationService notificationService,
+        IRealtimeNotifier realtimeNotifier)
     {
         _taskRepository = taskRepository;
         _userRepository = userRepository;
         _userRankRepository = userRankRepository;
         _notificationService = notificationService;
+        _realtimeNotifier = realtimeNotifier;
+    }
+
+    /// <summary>
+    /// Task dəyişikliyini taskın iştirakçılarına (yaradıcı + icraçılar) push edir.
+    /// Recipient-lər DB-dən təzə oxunur; silinmiş/yeni icraçılar kimi
+    /// naviqasiya kolleksiyasında görünməyən istifadəçilər <paramref name="extraRecipientIds"/>
+    /// ilə verilir.
+    /// </summary>
+    private async Task NotifyTaskChangedAsync(
+        Guid taskId,
+        Guid actorId,
+        string action,
+        IEnumerable<Guid>? extraRecipientIds = null)
+    {
+        var task = await _taskRepository.GetByIdWithAssignmentsAsync(taskId);
+        var recipientIds = new HashSet<Guid>();
+        if (task is not null)
+        {
+            recipientIds.Add(task.CreatorId);
+            foreach (var assignment in task.Assignments)
+                recipientIds.Add(assignment.AssigneeId);
+        }
+
+        if (extraRecipientIds is not null)
+        {
+            foreach (var recipientId in extraRecipientIds)
+                recipientIds.Add(recipientId);
+        }
+
+        if (recipientIds.Count > 0)
+            await _realtimeNotifier.NotifyTaskChangedAsync(recipientIds, taskId, action, actorId);
     }
 
     public async Task<TaskResponseDto> CreateTaskAsync(CreateTaskDto dto, Guid creatorId)
@@ -56,6 +90,7 @@ public class TaskService : ITaskService
             $"Sizə yeni tapşırıq təyin edildi: {task.Title}",
             "task",
             task.Id);
+        await NotifyTaskChangedAsync(task.Id, creatorId, "created", assigneeIds);
 
         return await LoadTaskResponseDtoAsync(task.Id);
     }
@@ -216,6 +251,7 @@ public class TaskService : ITaskService
             $"Sizə tapşırıq təyin edildi: {task.Title}",
             "task",
             task.Id);
+        await NotifyTaskChangedAsync(taskId, requesterId, "updated", existingAssignments.Select(a => a.AssigneeId));
 
         return await LoadTaskResponseDtoAsync(taskId);
     }
@@ -280,6 +316,7 @@ public class TaskService : ITaskService
             $"Sizə tapşırıq yönləndirildi: {task.Title}",
             "task",
             taskId);
+        await NotifyTaskChangedAsync(taskId, requesterId, "updated", newAssigneeIds);
 
         return await LoadTaskResponseDtoAsync(taskId);
     }
@@ -410,6 +447,7 @@ public class TaskService : ITaskService
                 $"{notifyTask.Title}: {status}",
                 "task",
                 taskId);
+            await NotifyTaskChangedAsync(taskId, userId, "updated");
         }
     }
 
@@ -427,6 +465,7 @@ public class TaskService : ITaskService
         assignment.IsInfoAcknowledged = true;
         assignment.InfoAcknowledgedAt = DateTime.UtcNow;
         await _taskRepository.SaveChangesAsync();
+        await NotifyTaskChangedAsync(taskId, userId, "infoAcknowledged");
     }
 
     public async Task CompleteTaskAsync(Guid taskId, Guid requesterId, bool value = true)
@@ -469,6 +508,7 @@ public class TaskService : ITaskService
                 $"Tapşırıq tamamlandı: {task.Title}",
                 "task",
                 taskId);
+            await NotifyTaskChangedAsync(taskId, requesterId, value ? "completed" : "reopened");
         }
     }
 
@@ -510,6 +550,7 @@ public class TaskService : ITaskService
             $"İcraçı tapşırığın tamamlanmasını təsdiqə göndərdi: {task.Title}",
             "task",
             taskId);
+        await NotifyTaskChangedAsync(taskId, requesterId, "completionSubmitted");
 
         return await LoadTaskResponseDtoAsync(taskId);
     }
@@ -540,6 +581,7 @@ public class TaskService : ITaskService
             $"İcraçı tapşırığın tamamlanmasını geri götürdü: {task.Title}",
             "task",
             taskId);
+        await NotifyTaskChangedAsync(taskId, requesterId, "completionWithdrawn");
 
         return await LoadTaskResponseDtoAsync(taskId);
     }
@@ -571,6 +613,7 @@ public class TaskService : ITaskService
             approve ? $"Rəhbər tapşırığı təsdiqlədi: {task.Title}" : $"Rəhbər tapşırığı düzəliş üçün qaytardı: {task.Title}",
             "task",
             taskId);
+        await NotifyTaskChangedAsync(taskId, requesterId, "completionReviewed");
 
         return await LoadTaskResponseDtoAsync(taskId);
     }
@@ -648,6 +691,7 @@ public class TaskService : ITaskService
             $"{author.FullName} şərh yazdı: {task.Title}",
             "task",
             taskId);
+        await NotifyTaskChangedAsync(taskId, authorId, "commentAdded");
 
         return TaskMapper.ToCommentDto(comment, author);
     }
@@ -672,6 +716,7 @@ public class TaskService : ITaskService
         comment.Base64Data = null;
 
         await _taskRepository.SaveChangesAsync();
+        await NotifyTaskChangedAsync(taskId, requesterId, "commentDeleted");
     }
 
     public async Task<List<TaskResponseDto>> GetTasksScopedAsync(Guid? departmentId, Guid? institutionId)
@@ -696,10 +741,17 @@ public class TaskService : ITaskService
         if (task.CreatorId != requesterId)
             throw new UnauthorizedAccessException("Yalnız yaradıcı silə bilər.");
 
+        var recipientIds = task.Assignments
+            .Select(a => a.AssigneeId)
+            .Append(task.CreatorId)
+            .Distinct()
+            .ToList();
+
         _taskRepository.RemoveAssignments(task.Assignments);
         _taskRepository.RemoveSubTasks(task.SubTasks);
         _taskRepository.RemoveTask(task);
         await _taskRepository.SaveChangesAsync();
+        await _realtimeNotifier.NotifyTaskChangedAsync(recipientIds, taskId, "deleted", requesterId);
     }
 
     public async Task MarkAsReadAsync(Guid taskId, Guid userId)
@@ -726,6 +778,7 @@ public class TaskService : ITaskService
         _taskRepository.AddCommentReads(newlyRead);
 
         await _taskRepository.SaveChangesAsync();
+        await NotifyTaskChangedAsync(taskId, userId, "read");
     }
 
     public async Task<SubTaskDto> AddSubTaskAsync(Guid taskId, Guid requesterId, string title)
@@ -739,6 +792,7 @@ public class TaskService : ITaskService
         var subTask = TaskMapper.ToSubTask(taskId, title);
         _taskRepository.AddSubTask(subTask);
         await _taskRepository.SaveChangesAsync();
+        await NotifyTaskChangedAsync(taskId, requesterId, "subtaskChanged");
 
         return TaskMapper.ToSubTaskDto(subTask);
     }
@@ -759,6 +813,7 @@ public class TaskService : ITaskService
 
         subTask.Title = title.Trim();
         await _taskRepository.SaveChangesAsync();
+        await NotifyTaskChangedAsync(taskId, requesterId, "subtaskChanged");
 
         return TaskMapper.ToSubTaskDto(subTask);
     }
@@ -801,6 +856,7 @@ public class TaskService : ITaskService
             $"Sizə alt tapşırıq təyin edildi: {subTask.Title}",
             "subtask",
             subTaskId);
+        await NotifyTaskChangedAsync(taskId, requesterId, "subtaskChanged", selectedIds);
 
         var assignees = await _userRepository.GetByIdsAsync(selectedIds);
         var assigneeDtos = selectedIds
@@ -842,6 +898,7 @@ public class TaskService : ITaskService
             $"İcraçı alt tapşırığın tamamlanmasını təsdiqə göndərdi: {subTask.Title}",
             "subtask",
             subTaskId);
+        await NotifyTaskChangedAsync(taskId, requesterId, "subtaskChanged");
 
         return TaskMapper.ToSubTaskDto(subTask, reviewerId);
     }
@@ -891,6 +948,7 @@ public class TaskService : ITaskService
                 : $"Rəhbər alt tapşırığı düzəliş üçün geri qaytardı: {subTask.Title}",
             "subtask",
             subTaskId);
+        await NotifyTaskChangedAsync(taskId, requesterId, "subtaskChanged");
 
         return TaskMapper.ToSubTaskDto(subTask, reviewerId);
     }
@@ -929,6 +987,7 @@ public class TaskService : ITaskService
             $"İcraçı alt tapşırığın təsdiqə göndərilməsini geri götürdü: {subTask.Title}",
             "subtask",
             subTaskId);
+        await NotifyTaskChangedAsync(taskId, requesterId, "subtaskChanged");
 
         return TaskMapper.ToSubTaskDto(subTask);
     }
@@ -946,6 +1005,7 @@ public class TaskService : ITaskService
 
         _taskRepository.RemoveSubTask(subTask);
         await _taskRepository.SaveChangesAsync();
+        await NotifyTaskChangedAsync(taskId, requesterId, "subtaskChanged");
     }
 
     private async Task<List<TaskResponseDto>> LoadTaskResponseDtosAsync(IReadOnlyCollection<Guid> taskIds)

@@ -1,5 +1,4 @@
 using Microsoft.AspNetCore.Identity;
-using System.Collections.Concurrent;
 using TaskApi.Business.Mappers;
 using TaskApi.DataAccess.Repositories.Interfaces;
 using TaskApi.Business.Exceptions;
@@ -9,19 +8,23 @@ namespace TaskApi.Business.Services.Implementations;
 
 public class ChatService : IChatService
 {
-    private static readonly ConcurrentDictionary<string, DateTime> LastSeen = new();
-
     private readonly IChatRepository _chatRepository;
     private readonly INotificationService _notificationService;
+    private readonly IRealtimeNotifier _realtimeNotifier;
+    private readonly IPresenceService _presenceService;
     private readonly UserManager<AppUser> _userManager;
 
     public ChatService(
         IChatRepository chatRepository,
         INotificationService notificationService,
+        IRealtimeNotifier realtimeNotifier,
+        IPresenceService presenceService,
         UserManager<AppUser> userManager)
     {
         _chatRepository = chatRepository;
         _notificationService = notificationService;
+        _realtimeNotifier = realtimeNotifier;
+        _presenceService = presenceService;
         _userManager = userManager;
     }
 
@@ -70,7 +73,19 @@ public class ChatService : IChatService
                 message.Id);
         }
 
-        return ChatMapper.ToDto(message);
+        var messageDto = ChatMapper.ToDto(message);
+        var recipientIds = new List<Guid>();
+        if (sender is not null) recipientIds.Add(sender.Id);
+        if (recipient is not null) recipientIds.Add(recipient.Id);
+        await _realtimeNotifier.NotifyChatMessageChangedAsync(recipientIds, new ChatMessageChangedEventDto
+        {
+            Action = "created",
+            Message = messageDto,
+            FromLogin = login,
+            ToLogin = dto.ReceiverLogin
+        });
+
+        return messageDto;
     }
 
     public async Task MarkReadAsync(string login, string from)
@@ -79,6 +94,18 @@ public class ChatService : IChatService
         foreach (var message in unread)
             message.IsRead = true;
         await _chatRepository.SaveChangesAsync();
+
+        if (unread.Count > 0)
+        {
+            await _realtimeNotifier.NotifyChatMessageChangedAsync(
+                await ResolveUserIdsAsync(login, from),
+                new ChatMessageChangedEventDto
+                {
+                    Action = "read",
+                    FromLogin = from,
+                    ToLogin = login
+                });
+        }
     }
 
     public async Task DeleteAsync(Guid id, string login)
@@ -91,6 +118,16 @@ public class ChatService : IChatService
 
         message.IsDeleted = true;
         await _chatRepository.SaveChangesAsync();
+
+        await _realtimeNotifier.NotifyChatMessageChangedAsync(
+            await ResolveUserIdsAsync(message.SenderLogin, message.ReceiverLogin),
+            new ChatMessageChangedEventDto
+            {
+                Action = "deleted",
+                Message = ChatMapper.ToDto(message),
+                FromLogin = message.SenderLogin,
+                ToLogin = message.ReceiverLogin
+            });
     }
 
     public async Task EditAsync(
@@ -106,18 +143,38 @@ public class ChatService : IChatService
 
         ChatMapper.ApplyEdit(message, dto);
         await _chatRepository.SaveChangesAsync();
+
+        await _realtimeNotifier.NotifyChatMessageChangedAsync(
+            await ResolveUserIdsAsync(message.SenderLogin, message.ReceiverLogin),
+            new ChatMessageChangedEventDto
+            {
+                Action = "edited",
+                Message = ChatMapper.ToDto(message),
+                FromLogin = message.SenderLogin,
+                ToLogin = message.ReceiverLogin
+            });
     }
 
     public Task<int> GetUnreadCountAsync(string login, string? from) =>
         _chatRepository.GetUnreadCountAsync(login, from);
 
-    public void Heartbeat(string login) => LastSeen[login] = DateTime.UtcNow;
+    public void Heartbeat(string login) => _presenceService.Heartbeat(login);
 
-    public List<string> GetOnlineLogins() =>
-        LastSeen
-            .Where(kv => (DateTime.UtcNow - kv.Value).TotalMinutes < 2)
-            .Select(kv => kv.Key)
-            .ToList();
+    public List<string> GetOnlineLogins() => _presenceService.GetOnlineLogins();
+
+    private async Task<List<Guid>> ResolveUserIdsAsync(params string?[] logins)
+    {
+        var ids = new List<Guid>();
+        foreach (var login in logins.Distinct())
+        {
+            if (string.IsNullOrWhiteSpace(login)) continue;
+            var user = await _userManager.FindByNameAsync(login);
+            if (user is not null)
+                ids.Add(user.Id);
+        }
+
+        return ids;
+    }
 
     public async Task<List<ChatConversationDto>> GetConversationsAsync(string login)
     {
