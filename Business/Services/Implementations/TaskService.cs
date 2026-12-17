@@ -283,8 +283,15 @@ public class TaskService : ITaskService
         }
 
         var assignedAt = DateTime.UtcNow;
-        _taskRepository.AddAssignments(newAssigneeIds.Select(id =>
-            TaskMapper.ToTaskAssignment(id, requesterId, assignedAt, taskId)));
+        // Yönləndirilən icraçı taskı avtomatik icraya götürmüş sayılır
+        var newAssignments = newAssigneeIds.Select(id =>
+        {
+            var assignment = TaskMapper.ToTaskAssignment(id, requesterId, assignedAt, taskId);
+            assignment.Status = TaskItemStatus.InProgress;
+            assignment.StatusChangedAt = assignedAt;
+            return assignment;
+        }).ToList();
+        _taskRepository.AddAssignments(newAssignments);
 
         var recipients = await _userRepository.GetByIdsAsync(newAssigneeIds);
         var recipientNames = newAssigneeIds
