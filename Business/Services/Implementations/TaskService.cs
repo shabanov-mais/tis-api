@@ -251,7 +251,7 @@ public class TaskService : ITaskService
             $"Sizə tapşırıq təyin edildi: {task.Title}",
             "task",
             task.Id);
-        await NotifyTaskChangedAsync(taskId, requesterId, "updated", existingAssignments.Select(a => a.AssigneeId));
+        await NotifyTaskChangedAsync(taskId, requesterId, newAssigneeIds.Count > 0 ? "assigned" : "updated", existingAssignments.Select(a => a.AssigneeId));
 
         return await LoadTaskResponseDtoAsync(taskId);
     }
@@ -316,7 +316,7 @@ public class TaskService : ITaskService
             $"Sizə tapşırıq yönləndirildi: {task.Title}",
             "task",
             taskId);
-        await NotifyTaskChangedAsync(taskId, requesterId, "updated", newAssigneeIds);
+        await NotifyTaskChangedAsync(taskId, requesterId, "delegated", newAssigneeIds);
 
         return await LoadTaskResponseDtoAsync(taskId);
     }
