@@ -62,6 +62,20 @@ public class TasksController : ControllerBase
         return Ok(result);
     }
 
+    [HttpPost("{id}/delegate/withdraw")]
+    public async Task<IActionResult> WithdrawDelegation(Guid id, [FromBody] WithdrawDelegationDto? dto)
+    {
+        var result = await _taskService.WithdrawDelegationAsync(id, dto?.UserId, CurrentUserId);
+        return Ok(result);
+    }
+
+    [HttpPost("{id}/assignees/{userId}/toggle-observer")]
+    public async Task<IActionResult> ToggleObserver(Guid id, Guid userId)
+    {
+        var result = await _taskService.ToggleObserverAsync(id, userId, CurrentUserId);
+        return Ok(result);
+    }
+
     [HttpPatch("{id}/status")]
     public async Task<IActionResult> UpdateStatus(Guid id, [FromBody] TaskItemStatus status)
     {

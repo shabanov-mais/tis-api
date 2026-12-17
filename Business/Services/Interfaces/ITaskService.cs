@@ -11,6 +11,8 @@ public interface ITaskService
     Task<TaskResponseDto> GetByIdAsync(Guid taskId, Guid requesterId);
     Task<TaskResponseDto> UpdateTaskAsync(Guid taskId, UpdateTaskDto dto, Guid requesterId);
     Task<TaskResponseDto> DelegateTaskAsync(Guid taskId, List<Guid> assigneeIds, List<Guid> observerIds, Guid requesterId);
+    Task<TaskResponseDto> WithdrawDelegationAsync(Guid taskId, Guid? targetUserId, Guid requesterId);
+    Task<TaskResponseDto> ToggleObserverAsync(Guid taskId, Guid targetUserId, Guid requesterId);
     Task UpdateStatusAsync(Guid taskId, Guid userId, TaskItemStatus status);
     Task AcknowledgeInfoAsync(Guid taskId, Guid userId);
     Task CompleteTaskAsync(Guid taskId, Guid requesterId, bool value = true);

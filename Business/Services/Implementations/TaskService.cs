@@ -363,6 +363,103 @@ public class TaskService : ITaskService
         return await LoadTaskResponseDtoAsync(taskId);
     }
 
+    public async Task<TaskResponseDto> WithdrawDelegationAsync(Guid taskId, Guid? targetUserId, Guid requesterId)
+    {
+        var task = await _taskRepository.GetByIdWithAssignmentsAsync(taskId)
+            ?? throw new KeyNotFoundException("Task tapılmadı.");
+
+        // Geri yalnız sorğuçunun özünün ən son yönləndirməsi götürülə bilər
+        var myDelegations = task.Assignments
+            .Where(a => a.DelegatedById == requesterId)
+            .ToList();
+        if (myDelegations.Count == 0)
+            throw new UnauthorizedAccessException("Yalnız öz yönləndirmənizi geri götürə bilərsiniz.");
+
+        List<TaskAssignment> targets;
+        if (targetUserId.HasValue)
+        {
+            // Tək şəxs geri götürülür — sonrakı addımlar (onun öz yönləndirmələri) buna mane olmur
+            targets = myDelegations
+                .Where(a => a.AssigneeId == targetUserId.Value)
+                .ToList();
+            if (targets.Count == 0)
+                throw new InvalidOperationException("Bu şəxsə yönləndirmə tapılmadı.");
+
+            var latestForUser = targets.Max(a => a.AssignedAt);
+            targets = targets.Where(a => a.AssignedAt == latestForUser).ToList();
+        }
+        else
+        {
+            var delegatedAt = myDelegations.Max(a => a.AssignedAt);
+            if (task.Assignments.Any(a => a.AssignedAt > delegatedAt))
+                throw new InvalidOperationException("Yalnız ən son yönləndirməni geri götürə bilərsiniz; tapşırıq artıq başqasına yönləndirilib.");
+
+            targets = myDelegations
+                .Where(a => a.AssignedAt == delegatedAt)
+                .ToList();
+        }
+
+        if (task.IsCompleted ||
+            task.CompletionApprovalStatus == TaskCompletionApprovalStatus.AwaitingApproval ||
+            (task.CompletionApprovalStatus == TaskCompletionApprovalStatus.Approved && task.IsCompleted) ||
+            targets.Any(a => a.Status == TaskItemStatus.Completed))
+            throw new InvalidOperationException("İcra olunmuş və ya təsdiq gözləyən tapşırığın yönləndirilməsi geri götürülə bilməz.");
+
+        var targetIds = targets.Select(a => a.AssigneeId).Distinct().ToList();
+        var recipients = await _userRepository.GetByIdsAsync(targetIds);
+        var targetNames = targetIds
+            .Where(recipients.ContainsKey)
+            .Select(id => recipients[id].FullName)
+            .ToList();
+
+        _taskRepository.RemoveAssignments(targets);
+        _taskRepository.AddComment(new TaskComment
+        {
+            TaskId = taskId,
+            AuthorId = requesterId,
+            Text = $"↩️ Yönləndirmə geri götürüldü ({string.Join(", ", targetNames)})"
+        });
+
+        foreach (var a in task.Assignments.Where(a => a.AssigneeId != requesterId && !targets.Contains(a)))
+            a.IsSeen = false;
+
+        if (task.CreatorId != requesterId)
+            task.CreatorHasNewMessage = true;
+
+        await _taskRepository.SaveChangesAsync();
+        await _notificationService.AddAsync(
+            targetIds,
+            requesterId,
+            NotificationType.TaskAssigned,
+            "Yönləndirmə geri götürüldü",
+            $"Tapşırığın yönləndirilməsi geri götürüldü: {task.Title}",
+            "task",
+            taskId);
+        await NotifyTaskChangedAsync(taskId, requesterId, "delegationWithdrawn", targetIds);
+
+        return await LoadTaskResponseDtoAsync(taskId);
+    }
+
+    public async Task<TaskResponseDto> ToggleObserverAsync(Guid taskId, Guid targetUserId, Guid requesterId)
+    {
+        var task = await _taskRepository.GetByIdWithAssignmentsAsync(taskId)
+            ?? throw new KeyNotFoundException("Task tapılmadı.");
+
+        bool isParticipant = task.CreatorId == requesterId ||
+            task.Assignments.Any(a => a.AssigneeId == requesterId);
+        if (!isParticipant)
+            throw new UnauthorizedAccessException("Bu tapşırığın iştirakçısı deyilsiniz.");
+
+        var assignment = task.Assignments.FirstOrDefault(a => a.AssigneeId == targetUserId)
+            ?? throw new KeyNotFoundException("İcraçı tapılmadı.");
+
+        assignment.IsObserver = !assignment.IsObserver;
+        await _taskRepository.SaveChangesAsync();
+        await NotifyTaskChangedAsync(taskId, requesterId, "observerChanged", [targetUserId]);
+
+        return await LoadTaskResponseDtoAsync(taskId);
+    }
+
     private async Task ValidateDelegationTargetsAsync(Guid assignerId, IReadOnlyCollection<Guid> targetIds)
     {
         var assigner = await _userRepository.GetByIdAsync(assignerId)

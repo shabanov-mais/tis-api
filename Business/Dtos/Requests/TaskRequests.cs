@@ -47,3 +47,8 @@ public class DelegateTaskDto
     public List<Guid> AssigneeIds { get; set; } = [];
     public List<Guid> ObserverIds { get; set; } = [];
 }
+
+public class WithdrawDelegationDto
+{
+    public Guid? UserId { get; set; }
+}
