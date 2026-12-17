@@ -45,4 +45,5 @@ public class AssigneeUpdateDto
 public class DelegateTaskDto
 {
     public List<Guid> AssigneeIds { get; set; } = [];
+    public List<Guid> ObserverIds { get; set; } = [];
 }

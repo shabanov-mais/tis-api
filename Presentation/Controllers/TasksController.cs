@@ -58,7 +58,7 @@ public class TasksController : ControllerBase
     [HttpPost("{id}/delegate")]
     public async Task<IActionResult> Delegate(Guid id, [FromBody] DelegateTaskDto dto)
     {
-        var result = await _taskService.DelegateTaskAsync(id, dto.AssigneeIds, CurrentUserId);
+        var result = await _taskService.DelegateTaskAsync(id, dto.AssigneeIds, dto.ObserverIds, CurrentUserId);
         return Ok(result);
     }
 

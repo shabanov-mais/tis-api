@@ -256,7 +256,7 @@ public class TaskService : ITaskService
         return await LoadTaskResponseDtoAsync(taskId);
     }
 
-    public async Task<TaskResponseDto> DelegateTaskAsync(Guid taskId, List<Guid> assigneeIds, Guid requesterId)
+    public async Task<TaskResponseDto> DelegateTaskAsync(Guid taskId, List<Guid> assigneeIds, List<Guid> observerIds, Guid requesterId)
     {
         var task = await _taskRepository.GetByIdWithAssignmentsAsync(taskId)
             ?? throw new KeyNotFoundException("Task tapılmadı.");
@@ -274,7 +274,14 @@ public class TaskService : ITaskService
         if (newAssigneeIds.Count == 0)
             throw new ArgumentException("Yeni icraçı seçilməyib.");
 
-        await ValidateDelegationTargetsAsync(requesterId, newAssigneeIds);
+        var newObserverIds = (observerIds ?? [])
+            .Distinct()
+            .Where(id => !existingAssigneeIds.Contains(id) && !newAssigneeIds.Contains(id))
+            .ToList();
+
+        await ValidateDelegationTargetsAsync(
+            requesterId,
+            newAssigneeIds.Concat(newObserverIds).Distinct().ToList());
 
         if (task.CompletionApprovalStatus == TaskCompletionApprovalStatus.Approved)
         {
@@ -293,7 +300,17 @@ public class TaskService : ITaskService
         }).ToList();
         _taskRepository.AddAssignments(newAssignments);
 
-        var recipients = await _userRepository.GetByIdsAsync(newAssigneeIds);
+        // Nəzarətçilər icra etmir — yalnız izləyir
+        var newObserverAssignments = newObserverIds.Select(id =>
+        {
+            var assignment = TaskMapper.ToTaskAssignment(id, requesterId, assignedAt, taskId);
+            assignment.IsObserver = true;
+            return assignment;
+        }).ToList();
+        _taskRepository.AddAssignments(newObserverAssignments);
+
+        var recipients = await _userRepository.GetByIdsAsync(
+            newAssigneeIds.Concat(newObserverIds).ToList());
         var recipientNames = newAssigneeIds
             .Where(recipients.ContainsKey)
             .Select(id => ToDative(recipients[id].FullName))
@@ -301,11 +318,18 @@ public class TaskService : ITaskService
         var forwardedTo = recipientNames.Count > 0
             ? string.Join(", ", recipientNames)
             : "yeni icraçılara";
+        var observerNames = newObserverIds
+            .Where(recipients.ContainsKey)
+            .Select(id => recipients[id].FullName)
+            .ToList();
+        var supervising = observerNames.Count > 0
+            ? $"; nəzarətçi: {string.Join(", ", observerNames)}"
+            : string.Empty;
         _taskRepository.AddComment(new TaskComment
         {
             TaskId = taskId,
             AuthorId = requesterId,
-            Text = $"🔁 Tapşırıq {forwardedTo} yönləndirildi"
+            Text = $"🔁 Tapşırıq {forwardedTo} yönləndirildi{supervising}"
         });
 
         foreach (var a in task.Assignments.Where(a => a.AssigneeId != requesterId))
@@ -323,7 +347,18 @@ public class TaskService : ITaskService
             $"Sizə tapşırıq yönləndirildi: {task.Title}",
             "task",
             taskId);
-        await NotifyTaskChangedAsync(taskId, requesterId, "delegated", newAssigneeIds);
+        if (newObserverIds.Count > 0)
+        {
+            await _notificationService.AddAsync(
+                newObserverIds,
+                requesterId,
+                NotificationType.TaskAssigned,
+                "Nəzarətçi təyini",
+                $"Tapşırığa nəzarətçi təyin olundunuz: {task.Title}",
+                "task",
+                taskId);
+        }
+        await NotifyTaskChangedAsync(taskId, requesterId, "delegated", newAssigneeIds.Concat(newObserverIds));
 
         return await LoadTaskResponseDtoAsync(taskId);
     }

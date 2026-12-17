@@ -10,7 +10,7 @@ public interface ITaskService
     Task<List<TaskResponseDto>> GetTasksInScopeAsync(Guid userId);
     Task<TaskResponseDto> GetByIdAsync(Guid taskId, Guid requesterId);
     Task<TaskResponseDto> UpdateTaskAsync(Guid taskId, UpdateTaskDto dto, Guid requesterId);
-    Task<TaskResponseDto> DelegateTaskAsync(Guid taskId, List<Guid> assigneeIds, Guid requesterId);
+    Task<TaskResponseDto> DelegateTaskAsync(Guid taskId, List<Guid> assigneeIds, List<Guid> observerIds, Guid requesterId);
     Task UpdateStatusAsync(Guid taskId, Guid userId, TaskItemStatus status);
     Task AcknowledgeInfoAsync(Guid taskId, Guid userId);
     Task CompleteTaskAsync(Guid taskId, Guid requesterId, bool value = true);
