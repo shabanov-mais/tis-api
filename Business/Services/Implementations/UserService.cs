@@ -1,5 +1,7 @@
 using Microsoft.AspNetCore.Identity;
+using Microsoft.EntityFrameworkCore;
 using TaskApi.Business.Mappers;
+using TaskApi.DataAccess;
 using TaskApi.DataAccess.Repositories.Interfaces;
 using TaskApi.Business.Exceptions;
 using TaskApi.Business.Helpers;
@@ -12,15 +14,18 @@ public class UserService : IUserService
     private readonly UserManager<AppUser> _userManager;
     private readonly IUserRepository _userRepository;
     private readonly IUserRankRepository _userRankRepository;
+    private readonly AppDbContext _dbContext;
 
     public UserService(
         UserManager<AppUser> userManager,
         IUserRepository userRepository,
-        IUserRankRepository userRankRepository)
+        IUserRankRepository userRankRepository,
+        AppDbContext dbContext)
     {
         _userManager = userManager;
         _userRepository = userRepository;
         _userRankRepository = userRankRepository;
+        _dbContext = dbContext;
     }
 
     public async Task<List<UserDto>> GetAllAsync(
@@ -157,7 +162,30 @@ public class UserService : IUserService
                 throw new ServiceException(ServiceErrorKind.Forbidden);
         }
 
-        var result = await _userManager.DeleteAsync(user);
+        // Yaradıcı olduğu tasklar silinməyə mane olur — əvvəlcə onu bildiririk
+        var createdTasksCount = await _dbContext.Tasks.CountAsync(t => t.CreatorId == id);
+        if (createdTasksCount > 0)
+            throw new ServiceException(ServiceErrorKind.BadRequest,
+                message: "Bu istifadəçi task yaradıb, silinə bilməz. Əvvəlcə onun yaratdığı taskları silin.");
+
+        // FK NoAction olan əlaqələri təmizləyirik (assignment-lər, alt tapşırıq
+        // təyinatları və oxunma qeydləri), yoxsa DB foreign key xətası verirdi.
+        // Şərhlər və bildirişlər DB cascade ilə silinir.
+        await _dbContext.TaskCommentReads.Where(r => r.UserId == id).ExecuteDeleteAsync();
+        await _dbContext.Set<SubTaskAssignment>().Where(a => a.AssigneeId == id).ExecuteDeleteAsync();
+        await _dbContext.TaskAssignments.Where(a => a.AssigneeId == id).ExecuteDeleteAsync();
+
+        IdentityResult result;
+        try
+        {
+            result = await _userManager.DeleteAsync(user);
+        }
+        catch (DbUpdateException)
+        {
+            throw new ServiceException(ServiceErrorKind.BadRequest,
+                message: "Bu istifadəçi silinə bilmədi: ona aid qeydlər var.");
+        }
+
         if (!result.Succeeded)
             throw new ServiceException(ServiceErrorKind.BadRequest, errors: result.Errors.Select(IdentityErrorLocalizer.Localize).ToList());
     }
