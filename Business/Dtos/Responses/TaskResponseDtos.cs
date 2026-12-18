@@ -48,6 +48,7 @@ public class TaskRoutingRecipientDto
     public string Login { get; set; } = string.Empty;
     public string? Position { get; set; }
     public string? Rank { get; set; }
+    public int? RankHierarchyOrder { get; set; }
     public bool IsInformationOnly { get; set; }
 }
 

@@ -1171,8 +1171,12 @@ public class TaskService : ITaskService
             .Distinct()
             .ToList();
         var routingActors = await _userRepository.GetByIdsAsync(routingActorIds);
-        var canonicalRanks = (await _userRankRepository.GetAllAsync())
+        var allRanks = await _userRankRepository.GetAllAsync();
+        var canonicalRanks = allRanks
             .ToDictionary(rank => rank.Name.Trim(), rank => rank.Name, StringComparer.OrdinalIgnoreCase);
+        var rankOrders = allRanks
+            .GroupBy(rank => rank.Name.Trim(), StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(group => group.Key, group => group.First().HierarchyOrder, StringComparer.OrdinalIgnoreCase);
 
         AppUser? GetRoutingActor(Guid userId) =>
             userId == task.CreatorId
@@ -1184,6 +1188,26 @@ public class TaskService : ITaskService
                 ? canonicalRank
                 : null;
 
-        return TaskMapper.ToDto(task, currentAssignments, GetCanonicalRank, GetRoutingActor);
+        var dto = TaskMapper.ToDto(task, currentAssignments, GetCanonicalRank, GetRoutingActor);
+
+        // Routing tarixçəsində recipient-lər rütbə üzrə yuxarıdan aşağıya
+        // (HierarchyOrder azalan), eyni rütbədə əlifba üzrə.
+        foreach (var step in dto.RoutingHistory)
+        {
+            foreach (var recipient in step.Recipients)
+            {
+                recipient.RankHierarchyOrder =
+                    recipient.Rank is { } rankName && rankOrders.TryGetValue(rankName.Trim(), out var order)
+                        ? order
+                        : null;
+            }
+
+            step.Recipients = step.Recipients
+                .OrderByDescending(r => r.RankHierarchyOrder ?? -1)
+                .ThenBy(r => r.FullName)
+                .ToList();
+        }
+
+        return dto;
     }
 }
