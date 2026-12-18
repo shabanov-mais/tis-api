@@ -59,6 +59,7 @@ public class AssigneeDto
     public string Login { get; set; } = string.Empty;
     public string? Position { get; set; }
     public string? Rank { get; set; }
+    public int? RankHierarchyOrder { get; set; }
     public Guid? DelegatedById { get; set; }
     public string Status { get; set; } = string.Empty;
     public bool IsObserver { get; set; }

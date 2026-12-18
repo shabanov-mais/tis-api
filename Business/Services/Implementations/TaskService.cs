@@ -1208,6 +1208,29 @@ public class TaskService : ITaskService
                 .ToList();
         }
 
+        // İcraçı siyahıları da əlavə ardıcıllığına deyil, rütbəyə görədir:
+        // nəzarətçi/məlumat qrupları saxlanılır, qrup daxili HierarchyOrder azalan.
+        foreach (var assignee in dto.Assignees.Concat(dto.CurrentAssignees))
+        {
+            assignee.RankHierarchyOrder =
+                assignee.Rank is { } assigneeRank && rankOrders.TryGetValue(assigneeRank.Trim(), out var assigneeOrder)
+                    ? assigneeOrder
+                    : null;
+        }
+
+        dto.Assignees = dto.Assignees
+            .OrderByDescending(a => a.IsObserver)
+            .ThenBy(a => a.IsInformational)
+            .ThenByDescending(a => a.RankHierarchyOrder ?? -1)
+            .ThenBy(a => a.FullName)
+            .ToList();
+        dto.CurrentAssignees = dto.CurrentAssignees
+            .OrderByDescending(a => a.IsObserver)
+            .ThenBy(a => a.IsInformational)
+            .ThenByDescending(a => a.RankHierarchyOrder ?? -1)
+            .ThenBy(a => a.FullName)
+            .ToList();
+
         return dto;
     }
 }
