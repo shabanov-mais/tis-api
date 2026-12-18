@@ -286,7 +286,8 @@ public class TaskService : ITaskService
         if (task.CompletionApprovalStatus == TaskCompletionApprovalStatus.Approved)
         {
             ResetTaskCompletionApproval(task);
-            ReopenCompletedAssignments(task.Assignments);
+            // Yönləndirənin öz statusu dəyişmir — yalnız digərləri yenidən açılır
+            ReopenCompletedAssignments(task.Assignments.Where(a => a.AssigneeId != requesterId));
         }
 
         var assignedAt = DateTime.UtcNow;
@@ -1156,21 +1157,13 @@ public class TaskService : ITaskService
     {
         var task = await _taskRepository.GetByIdWithFullDetailsAsync(taskId);
 
-        // Cari icraçılar statusundan asılı olmayaraq ən son təyinat
-        // (yönləndirmə) qrupudur. Yönləndirilən icraçı Pending olsa belə
-        // cari sayılır ki, "İcraya götür" button-u aktiv olsun; əvvəlki
-        // icraçı icrada qalsa da artıq cari deyil.
-        var executorAssignments = task.Assignments
+        // Cari icraçılar bütün icra təyinatlarıdır (nəzarətçi/məlumat
+        // xarakterli çıxılmaqla). Yönləndirmə heç kimin statusunu
+        // dəyişmir: yönləndirən də, yönləndirilən də öz statusu ilə
+        // qalır (yeni icraçı Pending — "İcraya götür" aktiv).
+        var currentAssignments = task.Assignments
             .Where(a => !a.IsInformational && !a.IsObserver)
             .ToList();
-        var currentAssignments = executorAssignments;
-        if (executorAssignments.Count > 0)
-        {
-            var latestAssignedAt = executorAssignments.Max(a => a.AssignedAt);
-            currentAssignments = executorAssignments
-                .Where(a => a.AssignedAt == latestAssignedAt)
-                .ToList();
-        }
 
         var routingActorIds = task.Assignments
             .Select(a => a.DelegatedById ?? task.CreatorId)
