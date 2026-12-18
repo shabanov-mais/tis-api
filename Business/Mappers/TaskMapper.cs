@@ -255,22 +255,21 @@ public static class TaskMapper
             CurrentAssignees = currentAssignments
                 .Select(a => ToAssigneeDto(a, getCanonicalRank))
                 .ToList(),
+            // Addımlar göndərənə görə qruplaşdırılır (batch vaxtına görə yox):
+            // çıxarılıb yenidən əlavə olunan icraçı köhnə addımda qalır,
+            // sıralama əlavə ardıcıllığına deyil, rütbəyə görə olur.
             RoutingHistory = task.Assignments
-                .GroupBy(a => new
-                {
-                    FromUserId = a.DelegatedById ?? task.CreatorId,
-                    a.AssignedAt
-                })
-                .OrderBy(group => group.Key.AssignedAt)
-                .ThenBy(group => group.Key.FromUserId)
+                .GroupBy(a => a.DelegatedById ?? task.CreatorId)
+                .OrderBy(group => group.Min(a => a.AssignedAt))
+                .ThenBy(group => group.Key)
                 .Select(group => new TaskRoutingStepDto
                 {
-                    FromUserId = group.Key.FromUserId,
-                    FromName = GetRoutingActorName(group.Key.FromUserId),
-                    FromLogin = GetRoutingActorLogin(group.Key.FromUserId),
-                    FromPosition = getRoutingActor(group.Key.FromUserId)?.Position,
-                    FromRank = getCanonicalRank(getRoutingActor(group.Key.FromUserId)),
-                    AssignedAt = group.Key.AssignedAt,
+                    FromUserId = group.Key,
+                    FromName = GetRoutingActorName(group.Key),
+                    FromLogin = GetRoutingActorLogin(group.Key),
+                    FromPosition = getRoutingActor(group.Key)?.Position,
+                    FromRank = getCanonicalRank(getRoutingActor(group.Key)),
+                    AssignedAt = group.Min(a => a.AssignedAt),
                     Recipients = group
                         .OrderBy(a => a.Assignee.FullName)
                         .ThenBy(a => a.AssigneeId)
