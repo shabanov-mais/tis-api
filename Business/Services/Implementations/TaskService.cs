@@ -543,6 +543,10 @@ public class TaskService : ITaskService
             throw new UnauthorizedAccessException(
                 "Bu tapşırıq sizə yalnız məlumat üçün göndərilib, icra statusu dəyişə bilməzsiniz.");
 
+        if (assignment.IsObserver)
+            throw new UnauthorizedAccessException(
+                "Nəzarətçi tapşırığın icra statusunu dəyişə bilməz.");
+
         TaskItem? notifyTask = null;
         if (assignment.Status != status)
         {
@@ -652,7 +656,7 @@ public class TaskService : ITaskService
     {
         var task = await _taskRepository.GetByIdWithAssignmentsAsync(taskId)
             ?? throw new KeyNotFoundException("Tapşırıq tapılmadı.");
-        if (!task.Assignments.Any(a => a.AssigneeId == requesterId && !a.IsInformational))
+        if (!task.Assignments.Any(a => a.AssigneeId == requesterId && !a.IsInformational && !a.IsObserver))
             throw new UnauthorizedAccessException("Tapşırığı yalnız təyin olunmuş icraçı təsdiqə göndərə bilər.");
         if (task.CompletionApprovalStatus == TaskCompletionApprovalStatus.Approved && task.IsCompleted)
             throw new InvalidOperationException("Tapşırıq artıq təsdiqlənib və tamamlanıb.");
@@ -660,7 +664,7 @@ public class TaskService : ITaskService
         // Artıq təsdiq gözləyirsə, başqa icraçı (məs. yönləndirən) tamamlamanı
         // göndərəndə göndəriş ona ötürülür (aşağıda SubmittedBy yenilənir).
 
-        var requesterAssignment = task.Assignments.First(a => a.AssigneeId == requesterId && !a.IsInformational);
+        var requesterAssignment = task.Assignments.First(a => a.AssigneeId == requesterId && !a.IsInformational && !a.IsObserver);
         // Qeyd: frontend tamamlamada əvvəlcə statusu Completed edir, sonra
         // submit-completion çağırır — ona görə Completed burada artıq icraya
         // götürülmüş sayılır. Pending/Rejected hələ icraya götürmədiyini bildirir.
@@ -696,7 +700,7 @@ public class TaskService : ITaskService
         var task = await _taskRepository.GetByIdWithAssignmentsAsync(taskId)
             ?? throw new KeyNotFoundException("Tapşırıq tapılmadı.");
 
-        var assignment = task.Assignments.FirstOrDefault(a => a.AssigneeId == requesterId && !a.IsInformational);
+        var assignment = task.Assignments.FirstOrDefault(a => a.AssigneeId == requesterId && !a.IsInformational && !a.IsObserver);
         if (assignment is null)
             throw new UnauthorizedAccessException("Tapşırığı yalnız təyin olunmuş icraçı geri götürə bilər.");
         if (task.CompletionSubmittedById != requesterId)
@@ -736,6 +740,21 @@ public class TaskService : ITaskService
         task.CompletionApprovalStatus = approve ? TaskCompletionApprovalStatus.Approved : TaskCompletionApprovalStatus.Returned;
         task.IsCompleted = approve;
         task.CompletedAt = approve ? DateTime.UtcNow : null;
+
+        if (task.CompletionSubmittedById.HasValue)
+        {
+            var submittedAssignment = task.Assignments.FirstOrDefault(a =>
+                a.AssigneeId == task.CompletionSubmittedById.Value &&
+                !a.IsInformational && !a.IsObserver);
+            if (submittedAssignment is not null)
+            {
+                submittedAssignment.Status = approve
+                    ? TaskItemStatus.Completed
+                    : TaskItemStatus.InProgress;
+                submittedAssignment.StatusChangedAt = DateTime.UtcNow;
+            }
+        }
+
         var recipientIds = task.CompletionSubmittedById.HasValue
             ? new[] { task.CompletionSubmittedById.Value }
             : task.Assignments.Where(a => !a.IsInformational).Select(a => a.AssigneeId);

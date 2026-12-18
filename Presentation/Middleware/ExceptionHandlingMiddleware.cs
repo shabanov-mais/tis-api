@@ -23,6 +23,7 @@ public static class ExceptionHandlingMiddleware
                 },
                 KeyNotFoundException => 404,
                 UnauthorizedAccessException => 403,
+                InvalidOperationException => 400,
                 ArgumentException => 400,
                 _ => 500
             };
