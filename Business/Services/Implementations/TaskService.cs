@@ -12,19 +12,28 @@ public class TaskService : ITaskService
     private readonly IUserRankRepository _userRankRepository;
     private readonly INotificationService _notificationService;
     private readonly IRealtimeNotifier _realtimeNotifier;
+    private readonly IChatService _chatService;
+    private readonly IChatRepository _chatRepository;
+    private readonly IUserTaskFavoriteRepository _taskFavoriteRepository;
 
     public TaskService(
         ITaskRepository taskRepository,
         IUserRepository userRepository,
         IUserRankRepository userRankRepository,
         INotificationService notificationService,
-        IRealtimeNotifier realtimeNotifier)
+        IRealtimeNotifier realtimeNotifier,
+        IChatService chatService,
+        IChatRepository chatRepository,
+        IUserTaskFavoriteRepository taskFavoriteRepository)
     {
         _taskRepository = taskRepository;
         _userRepository = userRepository;
         _userRankRepository = userRankRepository;
         _notificationService = notificationService;
         _realtimeNotifier = realtimeNotifier;
+        _chatService = chatService;
+        _chatRepository = chatRepository;
+        _taskFavoriteRepository = taskFavoriteRepository;
     }
 
     /// <summary>
@@ -33,6 +42,48 @@ public class TaskService : ITaskService
     /// naviqasiya kolleksiyasında görünməyən istifadəçilər <paramref name="extraRecipientIds"/>
     /// ilə verilir.
     /// </summary>
+    private async Task SendAssignmentSideEffectsAsync(
+        TaskItem task,
+        Guid requesterId,
+        IEnumerable<Guid> assigneeIds)
+    {
+        var requester = await _userRepository.GetByIdAsync(requesterId);
+        if (requester is null) return;
+
+        // Head of institution: auto-favorite task for the assigning head.
+        if (UserRoleValues.Is(requester.Role, UserRole.Admin) &&
+            !await _taskFavoriteRepository.ExistsAsync(requesterId, task.Id))
+        {
+            await _taskFavoriteRepository.AddAsync(new UserTaskFavorite
+            {
+                OwnerUserId = requesterId,
+                TaskId = task.Id
+            });
+        }
+
+        var targets = await _userRepository.GetByIdsAsync(assigneeIds.Distinct());
+        foreach (var (targetId, target) in targets)
+        {
+            if (targetId == requesterId) continue;
+
+            var marker = $"[task:{task.Id}]";
+            var conversation = await _chatRepository.GetConversationMessagesAsync(requester.UserName ?? string.Empty, target.UserName ?? string.Empty);
+            if (conversation.Any(m => m.SenderLogin == requester.UserName &&
+                                      m.ReceiverLogin == target.UserName &&
+                                      m.Text.Contains(marker, StringComparison.OrdinalIgnoreCase)))
+            {
+                continue;
+            }
+
+            await _chatService.SendAsync(new SendChatMessageDto
+            {
+                ReceiverLogin = target.UserName ?? string.Empty,
+                ReceiverName = target.FullName,
+                Text = $"📌 Sizə tapşırıq təyin edildi: {task.Title}\n{marker}"
+            }, requester.UserName ?? string.Empty);
+        }
+    }
+
     private async Task NotifyTaskChangedAsync(
         Guid taskId,
         Guid actorId,
@@ -91,6 +142,7 @@ public class TaskService : ITaskService
             "task",
             task.Id);
         await NotifyTaskChangedAsync(task.Id, creatorId, "created", assigneeIds);
+        await SendAssignmentSideEffectsAsync(task, creatorId, assigneeIds);
 
         return await LoadTaskResponseDtoAsync(task.Id);
     }
@@ -252,6 +304,7 @@ public class TaskService : ITaskService
             "task",
             task.Id);
         await NotifyTaskChangedAsync(taskId, requesterId, newAssigneeIds.Count > 0 ? "assigned" : "updated", existingAssignments.Select(a => a.AssigneeId));
+        await SendAssignmentSideEffectsAsync(task, requesterId, newAssigneeIds);
 
         return await LoadTaskResponseDtoAsync(taskId);
     }
@@ -356,6 +409,7 @@ public class TaskService : ITaskService
                 taskId);
         }
         await NotifyTaskChangedAsync(taskId, requesterId, "delegated", newAssigneeIds.Concat(newObserverIds));
+        await SendAssignmentSideEffectsAsync(task, requesterId, newAssigneeIds.Concat(newObserverIds));
 
         return await LoadTaskResponseDtoAsync(taskId);
     }
