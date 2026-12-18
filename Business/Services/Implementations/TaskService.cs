@@ -395,12 +395,6 @@ public class TaskService : ITaskService
                 .ToList();
         }
 
-        if (task.IsCompleted ||
-            task.CompletionApprovalStatus == TaskCompletionApprovalStatus.AwaitingApproval ||
-            (task.CompletionApprovalStatus == TaskCompletionApprovalStatus.Approved && task.IsCompleted) ||
-            targets.Any(a => a.Status == TaskItemStatus.Completed))
-            throw new InvalidOperationException("İcra olunmuş və ya təsdiq gözləyən tapşırığın yönləndirilməsi geri götürülə bilməz.");
-
         var targetIds = targets.Select(a => a.AssigneeId).Distinct().ToList();
         var recipients = await _userRepository.GetByIdsAsync(targetIds);
         var targetNames = targetIds
