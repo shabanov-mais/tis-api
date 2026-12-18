@@ -290,14 +290,10 @@ public class TaskService : ITaskService
         }
 
         var assignedAt = DateTime.UtcNow;
-        // Yönləndirilən icraçı taskı avtomatik icraya götürmüş sayılır
+        // Yönləndirilən icraçı hələ icraya götürməyib: status Pending
+        // ("gözləyir") qalır, "İcraya götür"ü özü klikləyir.
         var newAssignments = newAssigneeIds.Select(id =>
-        {
-            var assignment = TaskMapper.ToTaskAssignment(id, requesterId, assignedAt, taskId);
-            assignment.Status = TaskItemStatus.InProgress;
-            assignment.StatusChangedAt = assignedAt;
-            return assignment;
-        }).ToList();
+            TaskMapper.ToTaskAssignment(id, requesterId, assignedAt, taskId)).ToList();
         _taskRepository.AddAssignments(newAssignments);
 
         // Nəzarətçilər icra etmir — yalnız izləyir
