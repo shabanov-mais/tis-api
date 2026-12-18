@@ -1162,23 +1162,18 @@ public class TaskService : ITaskService
     {
         var task = await _taskRepository.GetByIdWithFullDetailsAsync(taskId);
 
-        var currentAssignments = task.Assignments
-            .Where(a => !a.IsInformational)
+        // Cari icraçılar statusundan asılı olmayaraq ən son təyinat
+        // (yönləndirmə) qrupudur. Yönləndirilən icraçı Pending olsa belə
+        // cari sayılır ki, "İcraya götür" button-u aktiv olsun; əvvəlki
+        // icraçı icrada qalsa da artıq cari deyil.
+        var executorAssignments = task.Assignments
+            .Where(a => !a.IsInformational && !a.IsObserver)
             .ToList();
-        var latestActiveAssignee = currentAssignments
-            .Where(a => a.Status == TaskItemStatus.InProgress)
-            .OrderByDescending(a => a.StatusChangedAt ?? a.AssignedAt)
-            .ThenByDescending(a => a.AssignedAt)
-            .ThenByDescending(a => a.AssigneeId)
-            .FirstOrDefault();
-        if (latestActiveAssignee is not null)
+        var currentAssignments = executorAssignments;
+        if (executorAssignments.Count > 0)
         {
-            currentAssignments = [latestActiveAssignee];
-        }
-        else if (currentAssignments.Count > 0)
-        {
-            var latestAssignedAt = currentAssignments.Max(a => a.AssignedAt);
-            currentAssignments = currentAssignments
+            var latestAssignedAt = executorAssignments.Max(a => a.AssignedAt);
+            currentAssignments = executorAssignments
                 .Where(a => a.AssignedAt == latestAssignedAt)
                 .ToList();
         }
