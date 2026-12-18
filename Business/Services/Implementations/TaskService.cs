@@ -612,9 +612,15 @@ public class TaskService : ITaskService
         var task = await _taskRepository.GetByIdWithAssignmentsAsync(taskId)
             ?? throw new KeyNotFoundException("Task tapılmadı.");
 
-        if (task.CreatorId != requesterId)
+        // n.karimov (müəssisə rəhbəri) tapşırığı dərhal tamamlayır:
+        // yaradıcı/icraçı validasiyası və təsdiq gözləməsi tətbiq olunmur.
+        var requester = await _userRepository.GetByIdAsync(requesterId);
+        var isDirectCompleter = string.Equals(
+            requester?.UserName, "n.karimov", StringComparison.OrdinalIgnoreCase);
+
+        if (!isDirectCompleter && task.CreatorId != requesterId)
             throw new UnauthorizedAccessException("Yalnız yaradıcı tamamlaya bilər.");
-        if (value && task.Assignments.Any(a => !a.IsInformational))
+        if (!isDirectCompleter && value && task.Assignments.Any(a => !a.IsInformational))
             throw new InvalidOperationException("İcraçı tamamlanmanı təsdiqə göndərməlidir; tapşırıq yalnız rəhbər təsdiqindən sonra tamamlanır.");
 
         var changed = task.IsCompleted != value;
