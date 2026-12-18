@@ -269,6 +269,7 @@ public static class TaskMapper
                     FromLogin = GetRoutingActorLogin(group.Key),
                     FromPosition = getRoutingActor(group.Key)?.Position,
                     FromRank = getCanonicalRank(getRoutingActor(group.Key)),
+                    FromRole = getRoutingActor(group.Key)?.Role,
                     AssignedAt = group.Min(a => a.AssignedAt),
                     Recipients = group
                         .OrderBy(a => a.Assignee.FullName)

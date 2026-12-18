@@ -37,6 +37,7 @@ public class TaskRoutingStepDto
     public string? FromLogin { get; set; }
     public string? FromPosition { get; set; }
     public string? FromRank { get; set; }
+    public string? FromRole { get; set; }
     public DateTime AssignedAt { get; set; }
     public List<TaskRoutingRecipientDto> Recipients { get; set; } = [];
 }
