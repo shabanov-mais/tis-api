@@ -11,7 +11,7 @@ namespace TaskApi
             var builder = WebApplication.CreateBuilder(args);
 
             builder.Services
-                .AddDataAccess()
+                .AddDataAccess(builder.Configuration)
                 .AddBusiness()
                 .AddPresentation(builder.Configuration, builder.Environment);
 

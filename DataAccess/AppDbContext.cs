@@ -52,7 +52,8 @@ namespace TaskApi.DataAccess
                 .HasOne(f => f.FavoriteUser)
                 .WithMany()
                 .HasForeignKey(f => f.FavoriteUserId)
-                .OnDelete(DeleteBehavior.Cascade);
+                // SQL Server eyni cədvələ iki CascadeDelete yoluna icazə vermir (multiple cascade paths)
+                .OnDelete(DeleteBehavior.NoAction);
 
             builder.Entity<UserTaskFavorite>()
                 .ToTable("UserTaskFavorites");

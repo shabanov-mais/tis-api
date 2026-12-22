@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using TaskApi.DataAccess.Repositories.Implementations;
 using TaskApi.DataAccess.Repositories.Interfaces;
@@ -8,12 +9,23 @@ namespace TaskApi.DataAccess;
 
 public static class DependencyInjection
 {
-    public static IServiceCollection AddDataAccess(this IServiceCollection services)
+    public static IServiceCollection AddDataAccess(this IServiceCollection services, IConfiguration configuration)
     {
+        // Bağlantı sətri yalnız konfiqurasiyadan oxunur:
+        // appsettings.json (lokal) və ya ConnectionStrings__Default environment dəyişəni (serverdə /etc/taskapi/secrets.env).
+        // Test üçün Database=TaskApiDb_Test, prod üçün Database=TaskApiDb yazılır — kod dəyişmədən.
+        var connectionString = configuration.GetConnectionString("Default")
+            ?? throw new InvalidOperationException(
+                "ConnectionStrings:Default ayarlanmayıb. appsettings.json-da və ya ConnectionStrings__Default environment dəyişənində göstərin.");
+
         services.AddDbContext<AppDbContext>(opt =>
-            opt.UseSqlite("Data Source=taskapi.db"));
-        // services.AddDbContext<AppDbContext>(opt =>
-        //     opt.UseSqlServer(configuration.GetConnectionString("Default")));
+        {
+            // ".db" faylı (Data Source=taskapi.db) Sqlite, əks halda SQL Server mübadiləsi.
+            if (connectionString.Contains(".db", StringComparison.OrdinalIgnoreCase))
+                opt.UseSqlite(connectionString);
+            else
+                opt.UseSqlServer(connectionString);
+        });
 
         services.AddIdentity<AppUser, IdentityRole<Guid>>(options =>
         {

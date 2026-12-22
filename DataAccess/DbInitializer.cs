@@ -12,221 +12,16 @@ public static class DbInitializer
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         var userManager = scope.ServiceProvider.GetRequiredService<UserManager<AppUser>>();
 
+        // Yeni (boş) bazada — məs. TaskApiDb_Test — bütün cədvəllər EF modelindən yaranır.
         await db.Database.EnsureCreatedAsync();
-        await db.Database.ExecuteSqlRawAsync(@"
-            CREATE TABLE IF NOT EXISTS UserRanks (
-                Id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
-                Name TEXT NOT NULL COLLATE NOCASE UNIQUE,
-                IsMilitary INTEGER NOT NULL,
-                HierarchyOrder INTEGER NULL
-            );");
-        var defaultRanks = new (string Name, bool IsMilitary, int? Order)[]
-        {
-            ("Əsgər", true, 0), ("Baş əsgər", true, 1),
-            ("Kiçik çavuş", true, 2), ("Çavuş", true, 3),
-            ("Baş çavuş", true, 4), ("Kiçik gizir", true, 5),
-            ("Gizir", true, 6), ("Baş gizir", true, 7),
-            ("Kiçik leytenant", true, 8), ("Leytenant", true, 9),
-            ("Baş leytenant", true, 10), ("Kapitan", true, 11),
-            ("Mayor", true, 12), ("Polkovnik-leytenant", true, 13),
-            ("Polkovnik", true, 14), ("General-mayor", true, 15),
-            ("General-leytenant", true, 16), ("General-polkovnik", true, 17),
-            ("Ordu generalı", true, 18), ("Mülki", false, null)
-        };
-        foreach (var rank in defaultRanks)
-            await db.Database.ExecuteSqlInterpolatedAsync($@"
-                INSERT OR IGNORE INTO UserRanks (Name, IsMilitary, HierarchyOrder)
-                VALUES ({rank.Name}, {rank.IsMilitary}, {rank.Order});");
-        // MSSQL-ə keçiddə EnsureCreatedAsync() əvəzinə Migration istifadə et:
-        //   1) Terminaldə: dotnet ef migrations add InitialCreate
-        //   2) Terminaldə: dotnet ef database update
-        // Bundan sonra EnsureCreatedAsync() və aşağıdakı bütün ExecuteSqlRawAsync bloklarını SİL —
-        // MSSQL-də cədvəllər migration vasitəsilə yaranır, manual SQL lazım deyil.
 
-        // SQLite üçün Notes cədvəli
-        await db.Database.ExecuteSqlRawAsync(@"
-            CREATE TABLE IF NOT EXISTS Notes (
-                Id TEXT NOT NULL PRIMARY KEY,
-                UserLogin TEXT NOT NULL DEFAULT '',
-                Text TEXT NOT NULL DEFAULT '',
-                Details TEXT NOT NULL DEFAULT '',
-                IsCompleted INTEGER NOT NULL DEFAULT 0,
-                CreatedAt TEXT NOT NULL DEFAULT (datetime('now')),
-                IsDateEnabled INTEGER NOT NULL DEFAULT 0,
-                IsTimeEnabled INTEGER NOT NULL DEFAULT 0,
-                Date TEXT,
-                Time TEXT
-            );");
+        // Mövcud SQL Server bazasında EnsureCreated yeni cədvəl/sütun yaratmır,
+        // ona görə çatışmayanları məlumatı silmədən, idempotent şəkildə əlavə edirik.
+        // SQL Server-də CREATE TABLE üçün OBJECT_ID, sütun üçün COL_LENGTH yoxlanılır.
+        if (db.Database.IsSqlServer())
+            await ApplySqlServerPatchesAsync(db);
 
-        // SQLite üçün ChatMessages cədvəli
-        await db.Database.ExecuteSqlRawAsync(@"
-            CREATE TABLE IF NOT EXISTS ChatMessages (
-                Id TEXT NOT NULL PRIMARY KEY,
-                SenderLogin TEXT NOT NULL DEFAULT '',
-                SenderName TEXT NOT NULL DEFAULT '',
-                ReceiverLogin TEXT NOT NULL DEFAULT '',
-                ReceiverName TEXT NOT NULL DEFAULT '',
-                Text TEXT NOT NULL DEFAULT '',
-                ReplyToMessageId TEXT,
-                ReplyToSenderName TEXT,
-                ReplyToText TEXT,
-                CreatedAt TEXT NOT NULL DEFAULT (datetime('now')),
-                IsRead INTEGER NOT NULL DEFAULT 0,
-                IsDeleted INTEGER NOT NULL DEFAULT 0,
-                IsEdited INTEGER NOT NULL DEFAULT 0,
-                FileName TEXT,
-                FileType TEXT,
-                FileBase64 TEXT
-            );");
-        await EnsureChatReplyColumnsAsync(db);
-
-        await db.Database.ExecuteSqlRawAsync(@"
-            CREATE TABLE IF NOT EXISTS UserNotifications (
-                Id TEXT NOT NULL PRIMARY KEY,
-                UserId TEXT NOT NULL,
-                Type TEXT NOT NULL,
-                Title TEXT NOT NULL,
-                Message TEXT NOT NULL,
-                CreatedAt TEXT NOT NULL,
-                IsRead INTEGER NOT NULL DEFAULT 0,
-                ReadAt TEXT,
-                RelatedEntityType TEXT,
-                RelatedEntityId TEXT,
-                FOREIGN KEY (UserId) REFERENCES AspNetUsers (Id) ON DELETE CASCADE
-            );");
-        await db.Database.ExecuteSqlRawAsync(
-            "CREATE INDEX IF NOT EXISTS IX_UserNotifications_UserId_IsRead_CreatedAt ON UserNotifications (UserId, IsRead, CreatedAt);");
-
-        // SQLite üçün UserFavorites cədvəli (mövcud DB-lərdə EnsureCreated yeni cədvəl yaratmır)
-        await db.Database.ExecuteSqlRawAsync(@"
-            CREATE TABLE IF NOT EXISTS UserFavorites (
-                Id TEXT NOT NULL PRIMARY KEY,
-                OwnerUserId TEXT NOT NULL,
-                FavoriteUserId TEXT NOT NULL,
-                CreatedAt TEXT NOT NULL DEFAULT (datetime('now')),
-                FOREIGN KEY (OwnerUserId) REFERENCES AspNetUsers (Id) ON DELETE CASCADE,
-                FOREIGN KEY (FavoriteUserId) REFERENCES AspNetUsers (Id) ON DELETE CASCADE,
-                UNIQUE (OwnerUserId, FavoriteUserId)
-            );");
-
-        // SQLite üçün UserTaskFavorites cədvəli (mövcud DB-lərdə EnsureCreated yeni cədvəl yaratmır)
-        await db.Database.ExecuteSqlRawAsync(@"
-            CREATE TABLE IF NOT EXISTS UserTaskFavorites (
-                Id TEXT NOT NULL PRIMARY KEY,
-                OwnerUserId TEXT NOT NULL,
-                TaskId TEXT NOT NULL,
-                CreatedAt TEXT NOT NULL DEFAULT (datetime('now')),
-                FOREIGN KEY (OwnerUserId) REFERENCES AspNetUsers (Id) ON DELETE CASCADE,
-                FOREIGN KEY (TaskId) REFERENCES Tasks (Id) ON DELETE CASCADE,
-                UNIQUE (OwnerUserId, TaskId)
-            );");
-
-        // SQLite üçün IsObserver sütunu
-        try
-        {
-            await db.Database.ExecuteSqlRawAsync(
-                "ALTER TABLE TaskAssignments ADD COLUMN IsObserver INTEGER NOT NULL DEFAULT 0;");
-        }
-        catch { }
-
-        // SQLite üçün IsSeen sütunu
-        try
-        {
-            await db.Database.ExecuteSqlRawAsync(
-                "ALTER TABLE TaskAssignments ADD COLUMN IsSeen INTEGER NOT NULL DEFAULT 0;");
-        }
-        catch { }
-
-        // SQLite üçün IsInformational sütunu (yalnız məlumat xarakterli təyinat)
-        try
-        {
-            await db.Database.ExecuteSqlRawAsync(
-                "ALTER TABLE TaskAssignments ADD COLUMN IsInformational INTEGER NOT NULL DEFAULT 0;");
-        }
-        catch { }
-        try { await db.Database.ExecuteSqlRawAsync("ALTER TABLE TaskAssignments ADD COLUMN DelegatedById TEXT NULL;"); } catch { }
-        try { await db.Database.ExecuteSqlRawAsync("ALTER TABLE TaskAssignments ADD COLUMN StatusChangedAt TEXT NULL;"); } catch { }
-
-        // SQLite üçün məlumatın qəbul edilməsi sütunları
-        try
-        {
-            await db.Database.ExecuteSqlRawAsync(
-                "ALTER TABLE TaskAssignments ADD COLUMN IsInfoAcknowledged INTEGER NOT NULL DEFAULT 0;");
-        }
-        catch { }
-        try
-        {
-            await db.Database.ExecuteSqlRawAsync(
-                "ALTER TABLE TaskAssignments ADD COLUMN InfoAcknowledgedAt TEXT;");
-        }
-        catch { }
-
-        // SQLite üçün Institution Logo sütunu
-        try
-        {
-            await db.Database.ExecuteSqlRawAsync(
-                "ALTER TABLE Institutions ADD COLUMN Logo TEXT;");
-        }
-        catch { }
-
-        // SQLite üçün TaskItem — CreatorHasNewMessage sütunu
-        try { await db.Database.ExecuteSqlRawAsync("ALTER TABLE Tasks ADD COLUMN CreatorHasNewMessage INTEGER NOT NULL DEFAULT 0;"); } catch { }
-        try { await db.Database.ExecuteSqlRawAsync("ALTER TABLE Tasks ADD COLUMN CompletionApprovalStatus INTEGER NOT NULL DEFAULT 0;"); } catch { }
-        try { await db.Database.ExecuteSqlRawAsync("ALTER TABLE Tasks ADD COLUMN CompletionSubmittedById TEXT NULL;"); } catch { }
-        try { await db.Database.ExecuteSqlRawAsync("ALTER TABLE Tasks ADD COLUMN CompletionSubmittedAt TEXT NULL;"); } catch { }
-        try { await db.Database.ExecuteSqlRawAsync("ALTER TABLE Tasks ADD COLUMN CompletionReviewedById TEXT NULL;"); } catch { }
-        try { await db.Database.ExecuteSqlRawAsync("ALTER TABLE Tasks ADD COLUMN CompletionReviewedAt TEXT NULL;"); } catch { }
-        await db.Database.ExecuteSqlRawAsync(
-            "UPDATE Tasks SET CompletionApprovalStatus = 3 WHERE IsCompleted = 1 AND CompletionApprovalStatus = 0;");
-
-        // SQLite üçün TaskComments — mesaj fayl qoşmaları
-        try { await db.Database.ExecuteSqlRawAsync("ALTER TABLE TaskComments ADD COLUMN FileName TEXT;"); } catch { }
-        try { await db.Database.ExecuteSqlRawAsync("ALTER TABLE TaskComments ADD COLUMN FileSize INTEGER NOT NULL DEFAULT 0;"); } catch { }
-        try { await db.Database.ExecuteSqlRawAsync("ALTER TABLE TaskComments ADD COLUMN ContentType TEXT;"); } catch { }
-        try { await db.Database.ExecuteSqlRawAsync("ALTER TABLE TaskComments ADD COLUMN Base64Data TEXT;"); } catch { }
-        try { await db.Database.ExecuteSqlRawAsync("ALTER TABLE TaskComments ADD COLUMN ReplyToCommentId TEXT NULL;"); } catch { }
-        try { await db.Database.ExecuteSqlRawAsync("ALTER TABLE TaskComments ADD COLUMN ReplyToAuthorName TEXT;"); } catch { }
-        try { await db.Database.ExecuteSqlRawAsync("ALTER TABLE TaskComments ADD COLUMN ReplyToText TEXT;"); } catch { }
-        try { await db.Database.ExecuteSqlRawAsync("ALTER TABLE TaskComments ADD COLUMN IsDeleted INTEGER NOT NULL DEFAULT 0;"); } catch { }
-        try { await db.Database.ExecuteSqlRawAsync("ALTER TABLE TaskComments ADD COLUMN DeletedAt TEXT NULL;"); } catch { }
-        await db.Database.ExecuteSqlRawAsync(@"
-            CREATE TABLE IF NOT EXISTS TaskCommentReads (
-                CommentId TEXT NOT NULL,
-                UserId TEXT NOT NULL,
-                ReadAt TEXT NOT NULL,
-                PRIMARY KEY (CommentId, UserId),
-                FOREIGN KEY (CommentId) REFERENCES TaskComments(Id) ON DELETE CASCADE,
-                FOREIGN KEY (UserId) REFERENCES AspNetUsers(Id) ON DELETE NO ACTION
-            );");
-
-        // SQLite üçün SubTasks — ayrıca icraçı
-        try { await db.Database.ExecuteSqlRawAsync("ALTER TABLE SubTasks ADD COLUMN AssigneeId TEXT NULL;"); } catch { }
-        try { await db.Database.ExecuteSqlRawAsync("ALTER TABLE SubTasks ADD COLUMN CompletedById TEXT NULL;"); } catch { }
-        try { await db.Database.ExecuteSqlRawAsync("ALTER TABLE SubTasks ADD COLUMN ApprovalStatus INTEGER NOT NULL DEFAULT 0;"); } catch { }
-        try { await db.Database.ExecuteSqlRawAsync("ALTER TABLE SubTasks ADD COLUMN SubmittedById TEXT NULL;"); } catch { }
-        try { await db.Database.ExecuteSqlRawAsync("ALTER TABLE SubTasks ADD COLUMN SubmittedAt TEXT NULL;"); } catch { }
-        try { await db.Database.ExecuteSqlRawAsync("ALTER TABLE SubTasks ADD COLUMN ReviewedById TEXT NULL;"); } catch { }
-        try { await db.Database.ExecuteSqlRawAsync("ALTER TABLE SubTasks ADD COLUMN ReviewedAt TEXT NULL;"); } catch { }
-        await db.Database.ExecuteSqlRawAsync(
-            "UPDATE SubTasks SET ApprovalStatus = 3 WHERE IsCompleted = 1 AND ApprovalStatus = 0;");
-        await db.Database.ExecuteSqlRawAsync(@"
-            CREATE TABLE IF NOT EXISTS SubTaskAssignments (
-                SubTaskId TEXT NOT NULL,
-                AssigneeId TEXT NOT NULL,
-                PRIMARY KEY (SubTaskId, AssigneeId),
-                FOREIGN KEY (SubTaskId) REFERENCES SubTasks (Id) ON DELETE CASCADE,
-                FOREIGN KEY (AssigneeId) REFERENCES AspNetUsers (Id) ON DELETE NO ACTION
-            );");
-        await db.Database.ExecuteSqlRawAsync(
-            "CREATE INDEX IF NOT EXISTS IX_SubTaskAssignments_AssigneeId ON SubTaskAssignments (AssigneeId);");
-        await db.Database.ExecuteSqlRawAsync(@"
-            INSERT OR IGNORE INTO SubTaskAssignments (SubTaskId, AssigneeId)
-            SELECT Id, AssigneeId FROM SubTasks WHERE AssigneeId IS NOT NULL;");
-
-        // SQLite üçün AppUser — FatherName, Rank, Position sütunları
-        try { await db.Database.ExecuteSqlRawAsync("ALTER TABLE AspNetUsers ADD COLUMN FatherName TEXT;"); } catch { }
-        try { await db.Database.ExecuteSqlRawAsync("ALTER TABLE AspNetUsers ADD COLUMN Rank TEXT;"); } catch { }
-        try { await db.Database.ExecuteSqlRawAsync("ALTER TABLE AspNetUsers ADD COLUMN Position TEXT;"); } catch { }
+        await SeedUserRanksAsync(db);
 
         // SuperAdmin seed
         var superAdminRole = UserRoleValues.ToStoredValue(UserRole.SuperAdmin);
@@ -243,34 +38,199 @@ public static class DbInitializer
         }
     }
 
-    private static async Task EnsureChatReplyColumnsAsync(AppDbContext db)
+    private static async Task SeedUserRanksAsync(AppDbContext db)
     {
-        var connection = db.Database.GetDbConnection();
-        var existingColumns = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        await db.Database.OpenConnectionAsync();
-        try
+        var defaultRanks = new (string Name, bool IsMilitary, int? Order)[]
         {
-            await using (var command = connection.CreateCommand())
-            {
-                command.CommandText = "PRAGMA table_info(\"ChatMessages\");";
-                await using var reader = await command.ExecuteReaderAsync();
-                while (await reader.ReadAsync())
-                    existingColumns.Add(reader.GetString(1));
-            }
+            ("Əsgər", true, 0), ("Baş əsgər", true, 1),
+            ("Kiçik çavuş", true, 2), ("Çavuş", true, 3),
+            ("Baş çavuş", true, 4), ("Kiçik gizir", true, 5),
+            ("Gizir", true, 6), ("Baş gizir", true, 7),
+            ("Kiçik leytenant", true, 8), ("Leytenant", true, 9),
+            ("Baş leytenant", true, 10), ("Kapitan", true, 11),
+            ("Mayor", true, 12), ("Polkovnik-leytenant", true, 13),
+            ("Polkovnik", true, 14), ("General-mayor", true, 15),
+            ("General-leytenant", true, 16), ("General-polkovnik", true, 17),
+            ("Ordu generalı", true, 18), ("Mülki", false, null)
+        };
 
-            foreach (var column in new[] { "ReplyToMessageId", "ReplyToSenderName", "ReplyToText" })
+        var existingNames = await db.UserRanks.Select(r => r.Name).ToListAsync();
+        var missing = defaultRanks
+            .Where(rank => !existingNames.Contains(rank.Name, StringComparer.OrdinalIgnoreCase))
+            .Select(rank => new UserRank
             {
-                if (existingColumns.Contains(column))
-                    continue;
+                Name = rank.Name,
+                IsMilitary = rank.IsMilitary,
+                HierarchyOrder = rank.Order
+            })
+            .ToList();
 
-                await using var alter = connection.CreateCommand();
-                alter.CommandText = $"ALTER TABLE \"ChatMessages\" ADD COLUMN \"{column}\" TEXT;";
-                await alter.ExecuteNonQueryAsync();
-            }
-        }
-        finally
+        if (missing.Count > 0)
         {
-            await db.Database.CloseConnectionAsync();
+            db.UserRanks.AddRange(missing);
+            await db.SaveChangesAsync();
         }
     }
+
+    // SQL Server 2022: mövcud bazaya çatışmayan cədvəl, indeks və sütunları əlavə edir.
+    // Hər addım qoruyuculu olduğu üçün skripti bir neçə dəfə işlətmək təhlükəsizdir.
+    // Aşağıdakı SQL-lərə yalnız kodda sabit yazılmış cədvəl/sütun adları daxil edilir.
+#pragma warning disable EF1002
+    private static async Task ApplySqlServerPatchesAsync(AppDbContext db)
+    {
+        var missingTables = new (string Table, string CreateSql)[]
+        {
+            ("UserRanks",
+                "CREATE TABLE dbo.UserRanks (Id int IDENTITY(1,1) NOT NULL PRIMARY KEY, Name nvarchar(450) NOT NULL, "
+                + "IsMilitary bit NOT NULL, HierarchyOrder int NULL)"),
+            ("Notes",
+                "CREATE TABLE dbo.Notes (Id uniqueidentifier NOT NULL PRIMARY KEY, UserLogin nvarchar(max) NOT NULL, "
+                + "Text nvarchar(max) NOT NULL, Details nvarchar(max) NOT NULL, IsCompleted bit NOT NULL, "
+                + "CreatedAt datetime2 NOT NULL, IsDateEnabled bit NOT NULL, IsTimeEnabled bit NOT NULL, "
+                + "Date nvarchar(max) NULL, Time nvarchar(max) NULL)"),
+            ("ChatMessages",
+                "CREATE TABLE dbo.ChatMessages (Id uniqueidentifier NOT NULL PRIMARY KEY, SenderLogin nvarchar(max) NOT NULL, "
+                + "SenderName nvarchar(max) NOT NULL, ReceiverLogin nvarchar(max) NOT NULL, ReceiverName nvarchar(max) NOT NULL, "
+                + "Text nvarchar(max) NOT NULL, ReplyToMessageId uniqueidentifier NULL, ReplyToSenderName nvarchar(max) NULL, "
+                + "ReplyToText nvarchar(max) NULL, CreatedAt datetime2 NOT NULL, IsRead bit NOT NULL, IsDeleted bit NOT NULL, "
+                + "IsEdited bit NOT NULL, FileName nvarchar(max) NULL, FileType nvarchar(max) NULL, FileBase64 nvarchar(max) NULL)"),
+            ("UserNotifications",
+                "CREATE TABLE dbo.UserNotifications (Id uniqueidentifier NOT NULL PRIMARY KEY, UserId uniqueidentifier NOT NULL, "
+                + "Type nvarchar(max) NOT NULL, Title nvarchar(max) NOT NULL, Message nvarchar(max) NOT NULL, "
+                + "CreatedAt datetime2 NOT NULL, IsRead bit NOT NULL, ReadAt datetime2 NULL, "
+                + "RelatedEntityType nvarchar(max) NULL, RelatedEntityId uniqueidentifier NULL, "
+                + "FOREIGN KEY (UserId) REFERENCES dbo.AspNetUsers (Id) ON DELETE CASCADE)"),
+            ("UserFavorites",
+                "CREATE TABLE dbo.UserFavorites (Id uniqueidentifier NOT NULL PRIMARY KEY, OwnerUserId uniqueidentifier NOT NULL, "
+                + "FavoriteUserId uniqueidentifier NOT NULL, CreatedAt datetime2 NOT NULL, "
+                + "FOREIGN KEY (OwnerUserId) REFERENCES dbo.AspNetUsers (Id) ON DELETE CASCADE, "
+                + "FOREIGN KEY (FavoriteUserId) REFERENCES dbo.AspNetUsers (Id), "
+                + "CONSTRAINT UQ_UserFavorites_OwnerUserId_FavoriteUserId UNIQUE (OwnerUserId, FavoriteUserId))"),
+            ("UserTaskFavorites",
+                "CREATE TABLE dbo.UserTaskFavorites (Id uniqueidentifier NOT NULL PRIMARY KEY, OwnerUserId uniqueidentifier NOT NULL, "
+                + "TaskId uniqueidentifier NOT NULL, CreatedAt datetime2 NOT NULL, "
+                + "FOREIGN KEY (OwnerUserId) REFERENCES dbo.AspNetUsers (Id) ON DELETE CASCADE, "
+                + "FOREIGN KEY (TaskId) REFERENCES dbo.Tasks (Id) ON DELETE CASCADE, "
+                + "CONSTRAINT UQ_UserTaskFavorites_OwnerUserId_TaskId UNIQUE (OwnerUserId, TaskId))"),
+            ("TaskCommentReads",
+                "CREATE TABLE dbo.TaskCommentReads (CommentId uniqueidentifier NOT NULL, UserId uniqueidentifier NOT NULL, "
+                + "ReadAt datetime2 NOT NULL, PRIMARY KEY (CommentId, UserId), "
+                + "FOREIGN KEY (CommentId) REFERENCES dbo.TaskComments (Id) ON DELETE CASCADE, "
+                + "FOREIGN KEY (UserId) REFERENCES dbo.AspNetUsers (Id))"),
+            ("SubTaskAssignments",
+                "CREATE TABLE dbo.SubTaskAssignments (SubTaskId uniqueidentifier NOT NULL, AssigneeId uniqueidentifier NOT NULL, "
+                + "PRIMARY KEY (SubTaskId, AssigneeId), "
+                + "FOREIGN KEY (SubTaskId) REFERENCES dbo.SubTasks (Id) ON DELETE CASCADE, "
+                + "FOREIGN KEY (AssigneeId) REFERENCES dbo.AspNetUsers (Id))")
+        };
+
+        foreach (var (table, createSql) in missingTables)
+        {
+            await db.Database.ExecuteSqlRawAsync(
+                $"IF OBJECT_ID(N'dbo.{table}', N'U') IS NULL BEGIN {createSql}; END;");
+        }
+
+        await CreateIndexIfMissingAsync(db, "UserRanks", "IX_UserRanks_Name", "Name", unique: true);
+        await CreateIndexIfMissingAsync(db, "UserNotifications", "IX_UserNotifications_UserId_IsRead_CreatedAt", "UserId, IsRead, CreatedAt");
+        await CreateIndexIfMissingAsync(db, "SubTaskAssignments", "IX_SubTaskAssignments_AssigneeId", "AssigneeId");
+        await CreateIndexIfMissingAsync(db, "UserFavorites", "IX_UserFavorites_OwnerUserId_FavoriteUserId", "OwnerUserId, FavoriteUserId", unique: true);
+        await CreateIndexIfMissingAsync(db, "UserTaskFavorites", "IX_UserTaskFavorites_OwnerUserId_TaskId", "OwnerUserId, TaskId", unique: true);
+
+        var missingColumns = new (string Table, string Column, string Definition)[]
+        {
+            // TaskAssignments
+            ("TaskAssignments", "IsObserver", "bit NOT NULL DEFAULT (0)"),
+            ("TaskAssignments", "IsSeen", "bit NOT NULL DEFAULT (0)"),
+            ("TaskAssignments", "IsInformational", "bit NOT NULL DEFAULT (0)"),
+            ("TaskAssignments", "DelegatedById", "uniqueidentifier NULL"),
+            ("TaskAssignments", "StatusChangedAt", "datetime2 NULL"),
+            ("TaskAssignments", "IsInfoAcknowledged", "bit NOT NULL DEFAULT (0)"),
+            ("TaskAssignments", "InfoAcknowledgedAt", "datetime2 NULL"),
+            // Institutions
+            ("Institutions", "Logo", "nvarchar(max) NULL"),
+            // Tasks
+            ("Tasks", "CreatorHasNewMessage", "bit NOT NULL DEFAULT (0)"),
+            ("Tasks", "CompletionApprovalStatus", "int NOT NULL DEFAULT (0)"),
+            ("Tasks", "CompletionSubmittedById", "uniqueidentifier NULL"),
+            ("Tasks", "CompletionSubmittedAt", "datetime2 NULL"),
+            ("Tasks", "CompletionReviewedById", "uniqueidentifier NULL"),
+            ("Tasks", "CompletionReviewedAt", "datetime2 NULL"),
+            // TaskComments
+            ("TaskComments", "FileName", "nvarchar(max) NULL"),
+            ("TaskComments", "FileSize", "bigint NOT NULL DEFAULT (0)"),
+            ("TaskComments", "ContentType", "nvarchar(max) NULL"),
+            ("TaskComments", "Base64Data", "nvarchar(max) NULL"),
+            ("TaskComments", "ReplyToCommentId", "uniqueidentifier NULL"),
+            ("TaskComments", "ReplyToAuthorName", "nvarchar(max) NULL"),
+            ("TaskComments", "ReplyToText", "nvarchar(max) NULL"),
+            ("TaskComments", "IsDeleted", "bit NOT NULL DEFAULT (0)"),
+            ("TaskComments", "DeletedAt", "datetime2 NULL"),
+            // SubTasks
+            ("SubTasks", "AssigneeId", "uniqueidentifier NULL"),
+            ("SubTasks", "CompletedById", "uniqueidentifier NULL"),
+            ("SubTasks", "ApprovalStatus", "int NOT NULL DEFAULT (0)"),
+            ("SubTasks", "SubmittedById", "uniqueidentifier NULL"),
+            ("SubTasks", "SubmittedAt", "datetime2 NULL"),
+            ("SubTasks", "ReviewedById", "uniqueidentifier NULL"),
+            ("SubTasks", "ReviewedAt", "datetime2 NULL"),
+            // AspNetUsers
+            ("AspNetUsers", "FatherName", "nvarchar(max) NULL"),
+            ("AspNetUsers", "Rank", "nvarchar(max) NULL"),
+            ("AspNetUsers", "Position", "nvarchar(max) NULL"),
+            // ChatMessages
+            ("ChatMessages", "ReplyToMessageId", "uniqueidentifier NULL"),
+            ("ChatMessages", "ReplyToSenderName", "nvarchar(max) NULL"),
+            ("ChatMessages", "ReplyToText", "nvarchar(max) NULL")
+        };
+
+        foreach (var (table, column, definition) in missingColumns)
+            await AddColumnIfMissingAsync(db, table, column, definition);
+
+        // Tamamlanmış köhnə sətirlərə təsdiq statusu 3 (Approved) yazılır.
+        await db.Database.ExecuteSqlRawAsync(@"
+            IF OBJECT_ID(N'dbo.Tasks', N'U') IS NOT NULL
+               AND COL_LENGTH(N'dbo.Tasks', N'IsCompleted') IS NOT NULL
+               AND COL_LENGTH(N'dbo.Tasks', N'CompletionApprovalStatus') IS NOT NULL
+            BEGIN
+                UPDATE dbo.Tasks SET CompletionApprovalStatus = 3
+                WHERE IsCompleted = 1 AND CompletionApprovalStatus = 0;
+            END;");
+        await db.Database.ExecuteSqlRawAsync(@"
+            IF OBJECT_ID(N'dbo.SubTasks', N'U') IS NOT NULL
+               AND COL_LENGTH(N'dbo.SubTasks', N'IsCompleted') IS NOT NULL
+               AND COL_LENGTH(N'dbo.SubTasks', N'ApprovalStatus') IS NOT NULL
+            BEGIN
+                UPDATE dbo.SubTasks SET ApprovalStatus = 3
+                WHERE IsCompleted = 1 AND ApprovalStatus = 0;
+            END;");
+        await db.Database.ExecuteSqlRawAsync(@"
+            IF OBJECT_ID(N'dbo.SubTaskAssignments', N'U') IS NOT NULL
+               AND OBJECT_ID(N'dbo.SubTasks', N'U') IS NOT NULL
+               AND COL_LENGTH(N'dbo.SubTasks', N'AssigneeId') IS NOT NULL
+            BEGIN
+                INSERT INTO dbo.SubTaskAssignments (SubTaskId, AssigneeId)
+                SELECT s.Id, s.AssigneeId FROM dbo.SubTasks s
+                WHERE s.AssigneeId IS NOT NULL
+                  AND NOT EXISTS (SELECT 1 FROM dbo.SubTaskAssignments a
+                                  WHERE a.SubTaskId = s.Id AND a.AssigneeId = s.AssigneeId);
+            END;");
+    }
+
+    private static async Task AddColumnIfMissingAsync(AppDbContext db, string table, string column, string definition)
+    {
+        await db.Database.ExecuteSqlRawAsync(
+            $"IF OBJECT_ID(N'dbo.{table}', N'U') IS NOT NULL "
+            + $"AND COL_LENGTH(N'dbo.{table}', N'{column}') IS NULL "
+            + $"BEGIN ALTER TABLE dbo.[{table}] ADD [{column}] {definition}; END;");
+    }
+
+    private static async Task CreateIndexIfMissingAsync(AppDbContext db, string table, string index, string columns, bool unique = false)
+    {
+        var uniqueSql = unique ? "UNIQUE " : string.Empty;
+        await db.Database.ExecuteSqlRawAsync(
+            $"IF OBJECT_ID(N'dbo.{table}', N'U') IS NOT NULL "
+            + $"AND NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'{index}' AND object_id = OBJECT_ID(N'dbo.{table}')) "
+            + $"BEGIN CREATE {uniqueSql}INDEX [{index}] ON dbo.[{table}] ({columns}); END;");
+    }
+#pragma warning restore EF1002
 }
