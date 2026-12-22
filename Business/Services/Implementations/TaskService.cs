@@ -50,15 +50,41 @@ public class TaskService : ITaskService
         var requester = await _userRepository.GetByIdAsync(requesterId);
         if (requester is null) return;
 
-        // Head of institution: auto-favorite task for the assigning head.
-        if (UserRoleValues.Is(requester.Role, UserRole.Admin) &&
-            !await _taskFavoriteRepository.ExistsAsync(requesterId, task.Id))
+        // Müəssisə rəhbərindən (Admin, məs. Namiq Kərimov) gələn tasklar
+        // icraçılar üçün avtomatik favorit olur (yaradanın özünə yox).
+        // Tapşırıq Admin-dən başlayıbsa və ya zəncirdə Admin göndərişi
+        // varsa, sonrakı bütün yönləndirmələrdə də yeni icraçılar üçün
+        // favorit olur — yalnız birbaşa təyinatla məhdudlaşmır.
+        var creator = task.CreatorId == requesterId
+            ? requester
+            : await _userRepository.GetByIdAsync(task.CreatorId);
+        var delegatorIds = task.Assignments
+            .Select(a => a.DelegatedById)
+            .Where(id => id.HasValue)
+            .Select(id => id!.Value)
+            .Distinct()
+            .ToList();
+        var delegators = delegatorIds.Count > 0
+            ? await _userRepository.GetByIdsAsync(delegatorIds)
+            : new Dictionary<Guid, AppUser>();
+        var isFromInstitutionHead =
+            UserRoleValues.Is(requester.Role, UserRole.Admin) ||
+            (creator is not null && UserRoleValues.Is(creator.Role, UserRole.Admin)) ||
+            delegators.Values.Any(u => UserRoleValues.Is(u.Role, UserRole.Admin));
+
+        if (isFromInstitutionHead)
         {
-            await _taskFavoriteRepository.AddAsync(new UserTaskFavorite
+            foreach (var favoriteOwnerId in assigneeIds.Distinct().Where(id => id != requesterId && id != task.CreatorId))
             {
-                OwnerUserId = requesterId,
-                TaskId = task.Id
-            });
+                if (!await _taskFavoriteRepository.ExistsAsync(favoriteOwnerId, task.Id))
+                {
+                    await _taskFavoriteRepository.AddAsync(new UserTaskFavorite
+                    {
+                        OwnerUserId = favoriteOwnerId,
+                        TaskId = task.Id
+                    });
+                }
+            }
         }
 
         var targets = await _userRepository.GetByIdsAsync(assigneeIds.Distinct());
@@ -66,11 +92,15 @@ public class TaskService : ITaskService
         {
             if (targetId == requesterId) continue;
 
-            var marker = $"[task:{task.Id}]";
+            // "[task:<guid>]" marker-i mətnə yazılmır (istifadəçiyə görünürdü);
+            // təkrar göndərməmək üçün yoxlama eyni sistem mətninə görədir —
+            // köhnə marker-li mesajlar da StartsWith ilə tutulur.
+            var text = $"📌 Sizə tapşırıq təyin edildi: {task.Title}";
             var conversation = await _chatRepository.GetConversationMessagesAsync(requester.UserName ?? string.Empty, target.UserName ?? string.Empty);
             if (conversation.Any(m => m.SenderLogin == requester.UserName &&
                                       m.ReceiverLogin == target.UserName &&
-                                      m.Text.Contains(marker, StringComparison.OrdinalIgnoreCase)))
+                                      m.Text != null &&
+                                      m.Text.StartsWith(text, StringComparison.Ordinal)))
             {
                 continue;
             }
@@ -79,7 +109,7 @@ public class TaskService : ITaskService
             {
                 ReceiverLogin = target.UserName ?? string.Empty,
                 ReceiverName = target.FullName,
-                Text = $"📌 Sizə tapşırıq təyin edildi: {task.Title}\n{marker}"
+                Text = text
             }, requester.UserName ?? string.Empty);
         }
     }
@@ -611,8 +641,12 @@ public class TaskService : ITaskService
             if (status == TaskItemStatus.Completed && assignment.Status == TaskItemStatus.Pending)
                 throw new InvalidOperationException("Tapşırığı yalnız icraya götürdükdən sonra tamamlaya bilərsiniz.");
 
+            // Tamamlanmanı təhvil verən öz icrasını geri götürə bilməz
+            // (əvvəlcə tamamlanmanı geri götürməlidir); digər icraçı
+            // öz statusunu geri götürə bilər.
             if (status == TaskItemStatus.Pending &&
-                (notifyTask.CompletionApprovalStatus == TaskCompletionApprovalStatus.AwaitingApproval ||
+                ((notifyTask.CompletionApprovalStatus == TaskCompletionApprovalStatus.AwaitingApproval &&
+                  notifyTask.CompletionSubmittedById == userId) ||
                  (notifyTask.CompletionApprovalStatus == TaskCompletionApprovalStatus.Approved && notifyTask.IsCompleted)))
                 throw new InvalidOperationException("Təsdiq gözləyən və ya təsdiqlənmiş tapşırığın statusu geri götürülə bilməz; əvvəlcə tamamlanmanı geri götürün.");
 
@@ -627,12 +661,21 @@ public class TaskService : ITaskService
 
         if (notifyTask is not null)
         {
+            var actor = await _userRepository.GetByIdAsync(userId);
+            var statusLabel = status switch
+            {
+                TaskItemStatus.Pending => "Baxılmayıb",
+                TaskItemStatus.InProgress => "İcradadır",
+                TaskItemStatus.Completed => "Tamamlanıb",
+                TaskItemStatus.Rejected => "Rədd edilib",
+                _ => status.ToString(),
+            };
             await _notificationService.AddAsync(
                 [notifyTask.CreatorId],
                 userId,
                 NotificationType.TaskStatus,
                 "Tapşırıq statusu dəyişdi",
-                $"{notifyTask.Title}: {status}",
+                $"{actor?.FullName ?? "İstifadəçi"} statusu {statusLabel} etdi : {notifyTask.Title}",
                 "task",
                 taskId);
             await NotifyTaskChangedAsync(taskId, userId, "updated");
@@ -661,16 +704,16 @@ public class TaskService : ITaskService
         var task = await _taskRepository.GetByIdWithAssignmentsAsync(taskId)
             ?? throw new KeyNotFoundException("Task tapılmadı.");
 
-        // Müəssisə rəhbəri (Admin rolu) tapşırığı dərhal tamamlayır:
-        // yaradıcı/icraçı validasiyası və təsdiq gözləməsi tətbiq olunmur.
+        // Müəssisə rəhbəri (Admin rolu) tapşırığı dərhal tamamlayır.
+        // Tapşırığı yaradan da öz tapşırığını Admin kimi, icraçının
+        // tamamlanmanı təsdiqə göndərməsini gözləmədən birbaşa
+        // təsdiqləyib tamamlaya bilər.
         var requester = await _userRepository.GetByIdAsync(requesterId);
         var isDirectCompleter = requester is not null &&
             UserRoleValues.Is(requester.Role, UserRole.Admin);
 
         if (!isDirectCompleter && task.CreatorId != requesterId)
             throw new UnauthorizedAccessException("Yalnız yaradıcı tamamlaya bilər.");
-        if (!isDirectCompleter && value && task.Assignments.Any(a => !a.IsInformational))
-            throw new InvalidOperationException("İcraçı tamamlanmanı təsdiqə göndərməlidir; tapşırıq yalnız rəhbər təsdiqindən sonra tamamlanır.");
 
         var changed = task.IsCompleted != value;
         task.IsCompleted = value;
@@ -736,12 +779,19 @@ public class TaskService : ITaskService
         task.CompletionReviewedAt = null;
         await _taskRepository.SaveChangesAsync();
 
+        // Bildiriş yaradıcıya və təhvil verənin birbaşa göndərəninə gedir —
+        // hər ikisi tamamlanmaya rəy verə bilər.
+        var notifyIds = new[] { (Guid?)task.CreatorId, requesterAssignment.DelegatedById }
+            .Where(id => id.HasValue)
+            .Select(id => id!.Value)
+            .Distinct()
+            .ToList();
         await _notificationService.AddAsync(
-            [task.CreatorId],
+            notifyIds,
             requesterId,
             NotificationType.TaskCompletionApprovalRequested,
             "Tapşırıq təsdiq gözləyir",
-            $"İcraçı tapşırığın tamamlanmasını təsdiqə göndərdi: {task.Title}",
+            $"İcraçı tapşırığın tamamlanmasını təsdiqə göndərdi : {task.Title}",
             "task",
             taskId);
         await NotifyTaskChangedAsync(taskId, requesterId, "completionSubmitted");
@@ -784,8 +834,18 @@ public class TaskService : ITaskService
     {
         var task = await _taskRepository.GetByIdWithAssignmentsAsync(taskId)
             ?? throw new KeyNotFoundException("Tapşırıq tapılmadı.");
-        if (task.CreatorId != requesterId)
-            throw new UnauthorizedAccessException("Tapşırığı yalnız yaradan təsdiqləyə və ya geri qaytara bilər.");
+        var submittedAssignment = task.CompletionSubmittedById.HasValue
+            ? task.Assignments.FirstOrDefault(a =>
+                a.AssigneeId == task.CompletionSubmittedById.Value &&
+                !a.IsInformational && !a.IsObserver)
+            : null;
+        // Rəy verə bilənlər: yaradan və tamamlanmanı təhvil verənin
+        // birbaşa göndərəni (məs. tapşırığı təhvil verənə Karimov veribsə,
+        // Karimov da rəy verə bilər).
+        var isCreator = task.CreatorId == requesterId;
+        var isSubmitterDelegator = submittedAssignment?.DelegatedById == requesterId;
+        if (!isCreator && !isSubmitterDelegator)
+            throw new UnauthorizedAccessException("Tapşırığı yalnız yaradan və ya tamamlanmanı təhvil verənin göndərəni təsdiqləyə və ya geri qaytara bilər.");
         if (task.CompletionApprovalStatus != TaskCompletionApprovalStatus.AwaitingApproval)
             throw new InvalidOperationException("Yalnız təsdiq gözləyən tapşırığa baxıla bilər.");
 
@@ -795,18 +855,12 @@ public class TaskService : ITaskService
         task.IsCompleted = approve;
         task.CompletedAt = approve ? DateTime.UtcNow : null;
 
-        if (task.CompletionSubmittedById.HasValue)
+        if (submittedAssignment is not null)
         {
-            var submittedAssignment = task.Assignments.FirstOrDefault(a =>
-                a.AssigneeId == task.CompletionSubmittedById.Value &&
-                !a.IsInformational && !a.IsObserver);
-            if (submittedAssignment is not null)
-            {
-                submittedAssignment.Status = approve
-                    ? TaskItemStatus.Completed
-                    : TaskItemStatus.InProgress;
-                submittedAssignment.StatusChangedAt = DateTime.UtcNow;
-            }
+            submittedAssignment.Status = approve
+                ? TaskItemStatus.Completed
+                : TaskItemStatus.InProgress;
+            submittedAssignment.StatusChangedAt = DateTime.UtcNow;
         }
 
         var recipientIds = task.CompletionSubmittedById.HasValue
@@ -897,7 +951,7 @@ public class TaskService : ITaskService
             authorId,
             NotificationType.TaskComment,
             "Tapşırığa yeni şərh",
-            $"{author.FullName} şərh yazdı: {task.Title}",
+            $"{author.FullName} şərh yazdı : {task.Title}",
             "task",
             taskId);
         await NotifyTaskChangedAsync(taskId, authorId, "commentAdded");
@@ -1119,12 +1173,19 @@ public class TaskService : ITaskService
 
         var subTask = await _taskRepository.GetSubTaskForReviewAsync(taskId, subTaskId)
             ?? throw new KeyNotFoundException("Alt tapşırıq tapılmadı.");
-        if (subTask.ApprovalStatus != SubTaskApprovalStatus.AwaitingApproval)
-            throw new InvalidOperationException("Yalnız təsdiq gözləyən alt tapşırığa baxıla bilər.");
 
         var reviewerId = GetSubTaskReviewerId(task);
         if (reviewerId != requesterId)
             throw new UnauthorizedAccessException("Alt tapşırığı yalnız icraçının birbaşa rəhbəri təsdiqləyə və ya geri qaytara bilər.");
+
+        // Status məhdudiyyəti yoxdur: yaradan alt tapşırığı istənilən
+        // statusda təsdiqləyə, düzəlişə qaytara və ya təsdiqini geri
+        // götürə bilər.
+        var wasAwaitingApproval = subTask.ApprovalStatus == SubTaskApprovalStatus.AwaitingApproval;
+        var wasApproved = subTask.ApprovalStatus == SubTaskApprovalStatus.Approved;
+        var isWithdrawApproval = !approve && wasApproved;
+        var submittedById = subTask.SubmittedById;
+        var notifySubmittedById = wasAwaitingApproval || wasApproved ? submittedById : null;
 
         subTask.ReviewedById = requesterId;
         subTask.ReviewedAt = DateTime.UtcNow;
@@ -1132,17 +1193,27 @@ public class TaskService : ITaskService
         {
             subTask.ApprovalStatus = SubTaskApprovalStatus.Approved;
             subTask.IsCompleted = true;
-            subTask.CompletedById = subTask.SubmittedById;
+            // Tamamlayan yalnız baxılan təsdiqə göndərişin icraçısıdır;
+            // birbaşa təsdiqdə (göndəriş baxılmırsa) heç kim tamamlayan
+            // olmur və köhnə göndərən adı da təmizlənir.
+            subTask.CompletedById = wasAwaitingApproval ? submittedById : null;
+            if (!wasAwaitingApproval)
+            {
+                subTask.SubmittedById = null;
+                subTask.SubmittedAt = null;
+            }
         }
         else
         {
             subTask.ApprovalStatus = SubTaskApprovalStatus.Returned;
             subTask.IsCompleted = false;
             subTask.CompletedById = null;
+            subTask.SubmittedById = null;
+            subTask.SubmittedAt = null;
         }
 
-        IEnumerable<Guid> recipients = subTask.SubmittedById.HasValue
-            ? new[] { subTask.SubmittedById.Value }
+        IEnumerable<Guid> recipients = notifySubmittedById.HasValue
+            ? new[] { notifySubmittedById.Value }
             : subTask.AssigneeAssignments.Select(a => a.AssigneeId);
         await _taskRepository.SaveChangesAsync();
         await _taskRepository.LoadSubTaskCompletedByAsync(subTask);
@@ -1151,10 +1222,14 @@ public class TaskService : ITaskService
             recipients,
             requesterId,
             approve ? NotificationType.SubtaskApproved : NotificationType.SubtaskReturned,
-            approve ? "Alt tapşırıq təsdiqləndi" : "Alt tapşırıq düzəliş üçün qaytarıldı",
+            isWithdrawApproval
+                ? "Alt tapşırıq təsdiqi geri götürüldü"
+                : approve ? "Alt tapşırıq təsdiqləndi" : "Alt tapşırıq düzəliş üçün qaytarıldı",
             approve
                 ? $"Rəhbər alt tapşırığı təsdiqlədi: {subTask.Title}"
-                : $"Rəhbər alt tapşırığı düzəliş üçün geri qaytardı: {subTask.Title}",
+                : isWithdrawApproval
+                    ? $"Rəhbər alt tapşırığın təsdiqini geri götürdü: {subTask.Title}"
+                    : $"Rəhbər alt tapşırığı düzəliş üçün geri qaytardı: {subTask.Title}",
             "subtask",
             subTaskId);
         await NotifyTaskChangedAsync(taskId, requesterId, "subtaskChanged");
